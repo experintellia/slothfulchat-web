@@ -20,7 +20,7 @@
 #
 # Reachability was checked with, from packages/core-wasm/rust:
 #   cargo tree --target wasm32-unknown-unknown --edges normal -i <crate>
-# (requires build/core, i.e. `pnpm apply-patches` first). Last done 2026-08-04.
+# (requires build/core, i.e. `pnpm apply-patches` first). Last done 2026-12-08.
 #
 # NOT FIXABLE HERE: every crate below is pulled in transitively by the pinned
 # chatmail core / iroh / rpgp graph. Moving those pins is a separate, much
@@ -30,10 +30,45 @@
 ignore = [
   # --- absent from the wasm32-unknown-unknown graph -------------------------
   # `cargo tree --target wasm32-unknown-unknown` prints "nothing to print" for
-  # both crates: they are native-only deps, never compiled into the wasm core.
+  # these crates: they are native-only deps, never compiled into the wasm core.
+  # hickory-resolver (and through it hickory-proto) hangs off iroh / iroh-relay
+  # 0.35 under `cfg(not(all(target_family = "wasm", target_os = "unknown")))`,
+  # and the built wasm contains no `hickory` string at all.
   "RUSTSEC-2026-0204", # crossbeam-epoch 0.9.18 — invalid ptr deref in fmt::Pointer
   "RUSTSEC-2026-0119", # hickory-proto 0.25.2 — O(n^2) name compression, CPU exhaustion
   "RUSTSEC-2026-0118", # hickory-proto 0.25.2 — NSEC3 proof unbounded loop
+  "RUSTSEC-2026-0487", # hickory-proto 0.25.2 — panic on malformed `alpn` in SVCB/HTTPS text
+  "RUSTSEC-2026-0489", # hickory-proto 0.25.2 — panic on a single-quote SVCB/HTTPS value
+  "RUSTSEC-2026-0490", # hickory-proto 0.25.2 — zone file lexer panics on a 4096+ char token
+  "RUSTSEC-2026-0491", # hickory-proto 0.25.2 — memory amplification from header record counts
+  "RUSTSEC-2026-0504", # hickory-proto 0.25.2 — inverted NSEC3 comparison
+  "RUSTSEC-2026-0505", # hickory-proto 0.25.2 — NSEC3 owner names not checked against the zone
+  "RUSTSEC-2026-0511", # hickory-proto 0.25.2 — NXDOMAIN accepted for an empty non-terminal
+  "RUSTSEC-2026-0512", # hickory-proto 0.25.2 — unrelated signed RRset accepted as the answer
+  "RUSTSEC-2026-0530", # hickory-proto 0.25.2 — parent-side NSEC at a zone cut accepted
+  "RUSTSEC-2026-0531", # hickory-proto 0.25.2 — child-side NSEC/NSEC3 accepted as no-DS proof
+  "RUSTSEC-2026-0532", # hickory-proto 0.25.2 — parent-side NSEC3 at a zone cut accepted
+  "RUSTSEC-2026-0549", # hickory-proto 0.25.2 — NSEC3 NODATA at a zone apex accepted
+  "RUSTSEC-2026-0550", # hickory-proto 0.25.2 — unsigned NSEC/NSEC3 used in a nonexistence proof
+  "RUSTSEC-2026-0551", # hickory-proto 0.25.2 — other-class records marked secure unvalidated
+  "RUSTSEC-2026-0514", # hickory-resolver 0.25.2 — lookups returned records failing DNSSEC
+
+  # libsqlite3-sys 0.38.2 — C SQLite CVE-2026-119375. The CRATE is absent from
+  # the wasm graph, but that alone proves nothing: the wasm core ships its own
+  # SQLite, 3.53.0 inside sqlite-wasm-rs 0.5.5 (rusqlite's
+  # `ffi-sqlite-wasm-rs`), which is below the fixed 3.54.0 and carries the bug.
+  # What keeps it from firing is the trigger: a database opened together with
+  # a sibling `-wal` whose page size differs, both written by someone else. The
+  # only foreign database this app opens is an imported backup, and
+  # `sqlite_vfs_import` (crates/tokio-wasm-shim/src/opfs.rs) deletes `-wal` and
+  # `-journal` and then writes the main file's bytes only; the other backup
+  # entries go to the blobdir, outside the SQLite VFS. So SQLite only ever
+  # sees a `-wal` it wrote itself.
+  #
+  # REVISIT if anything else starts handing SQLite a foreign file pair, and
+  # delete this when sqlite-wasm-rs bundles SQLite >= 3.54.0. Bumping
+  # libsqlite3-sys would silence the advisory without changing what ships.
+  "RUSTSEC-2026-0459",
 
   # --- linked into the wasm core, but the vulnerable code is not reached ------
   # Each entry below was checked against the built wasm binary's symbol table,
@@ -42,19 +77,19 @@ ignore = [
   # rustls-webpki: the graph carries TWO copies, and the live one is patched.
   #
   #   rustls-webpki 0.102.8  <- iroh 0.35 / iroh-relay 0.35
-  #   rustls-webpki 0.103.13 <- rustls 0.23.41 <- tokio-rustls <- deltachat
+  #   rustls-webpki 0.103.17 <- rustls 0.23.46 <- tokio-rustls <- deltachat
   #
-  # IMAP/SMTP TLS terminates inside the core on rustls 0.23.41 (patch
+  # IMAP/SMTP TLS terminates inside the core on rustls 0.23.46 (patch
   # core/1002 routes the wasm non-strict branch to wrap_rustls too), so the
-  # verifier that actually validates mail-server certificates is 0.103.13 —
-  # at or above every patched range below (0.103.10 / .12 / .12 / .13).
+  # verifier that actually validates mail-server certificates is 0.103.17 —
+  # at or above every patched range below (0.103.10 / .12 / .12 / .13 / .16).
   #
   # The 0.102.8 copy is iroh's, and iroh imports exactly three things from it:
   # `Error`, `ring_algs` (algorithm constants handed to rustls) and a
   # `types` re-export. It parses certificates with x509-parser, and its
   # verifier checks for a single self-signed cert with a libp2p extension —
   # no chain building, no trust anchors, no name constraints, no CRLs. The
-  # built wasm confirms it: the 0.102.8 instance contributes 16 symbols, all
+  # built wasm confirms it: the 0.102.8 instance contributes 14 symbols, all
   # of them Error/DerType/RingAlgorithm, and nothing from verify_cert,
   # subject_name or crl.
   #
@@ -65,6 +100,19 @@ ignore = [
   "RUSTSEC-2026-0104", # reachable panic parsing a CRL
   "RUSTSEC-2026-0098", # name constraints for URI names incorrectly accepted
   "RUSTSEC-2026-0049", # CRLs not authoritative by distribution point
+  # Chain building again: fixed in 0.103.16, the live copy is 0.103.17, and
+  # the 323 webpki symbols with verify_cert / PartialPath in the built wasm all
+  # belong to that copy.
+  "RUSTSEC-2026-0382", # distrusted intermediates accepted in chain verification
+
+  # curve25519-dalek 4.1.3 <- ed25519-dalek / x25519-dalek / pgp. Arithmetic
+  # bug in the AVX-512 backend only. build.rs picks the `simd` backend only for
+  # `arch == "x86_64"` (is_capable_simd); wasm32 gets `serial`, and
+  # `backend::vector` is behind `cfg(curve25519_dalek_backend = "simd")`, so
+  # the affected code is not compiled. The built wasm has backend::serial
+  # symbols and no avx512/ifma ones. Fixed only in 5.1.0, a major the pinned
+  # graph does not accept.
+  "RUSTSEC-2026-0620",
 
   # ml-dsa 0.0.4 <- pgp 0.20 (draft-pqc feature) <- deltachat. Timing leak in
   # `decompose` over values derived from the SECRET components s2/t0 — a
@@ -85,6 +133,13 @@ ignore = [
   # key import or management ever ships, this becomes reachable without the
   # dependency graph changing — re-review this entry then.
   "RUSTSEC-2023-0071",
+
+  # NOT LISTED ON PURPOSE: RUSTSEC-2026-0387, crypto-bigint 0.5.5 <- cx448 <-
+  # pgp 0.20 (timing variability in "constant-time" bigint ops). It is reached:
+  # core encrypts to whatever encryption subkey a contact's Autocrypt key
+  # advertises (select_pk_for_encryption has no algorithm filter), and for an
+  # X448 subkey rPGP multiplies a secret ephemeral scalar through cx448. So
+  # the gate stays red on it until the pin moves or core refuses X448.
 
   # --- unsoundness (gated by CI's `-D unsound`) -----------------------------
   # event-listener 5.4.1 <- async-broadcast / async-lock / event-listener-strategy.
