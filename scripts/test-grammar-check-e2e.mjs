@@ -148,7 +148,13 @@ try {
   await sent('This are a tset, one.')
 
   await typo('This are a tset, two.')
-  await composer.press('Control+Enter')
+  // held down: the auto-repeat must not count as the second press
+  await composer.focus()
+  await page.keyboard.down('Control')
+  await page.keyboard.down('Enter')
+  await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await page.keyboard.up('Control')
   await notSent('This are a tset, two.')
   await composer.press('Control+Enter')
   await sent('This are a tset, two.')
