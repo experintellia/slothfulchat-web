@@ -19,6 +19,6 @@
     "UNLICENSE"
   ],
   "dependencies": {
-    "ws": "^8.21.0"
+    "ws": "^8.23.1"
   }
 }
