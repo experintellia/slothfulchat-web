@@ -135,6 +135,7 @@ ALLOWED_HANDLERS = {
 # slot's own frame-ancestors back off, which is the one thing this file exists
 # to guarantee. Only the Server banner may be deleted.
 ALLOWED_SET_HEADERS = {
+    "connection-allowlist",  # webxdc origins: no connection but to themselves
     "content-security-policy",
     "referrer-policy",
     "x-content-type-options",
