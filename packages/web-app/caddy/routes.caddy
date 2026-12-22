@@ -62,8 +62,11 @@
 	# instead still keeps a hostile site from framing someone's webxdc app.
 	# `{args[0]}` also cannot be read from inside a snippet: there it would mean
 	# the snippet's own import args, not this file's.
+	# Connection-Allowlist: no connection but to this origin, WebRTC and
+	# preconnects included, which CSP can't reach (src/webxdc-origin.ts).
 	header {
 		Content-Security-Policy "frame-ancestors https://{args[0]}"
+		Connection-Allowlist "(response-origin)"
 		X-Content-Type-Options nosniff
 		Referrer-Policy no-referrer
 		-Server

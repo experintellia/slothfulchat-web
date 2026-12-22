@@ -19,7 +19,7 @@ export const XDC_CACHE = 'webxdc-app'
  * its service worker answers, so no request can leave the browser through
  * Fetch. NOT covered (no CSP knob reaches them): WebRTC, until browsers ship
  * `webrtc 'block'` (sent anyway — Chromium only warns), and DNS prefetch hints,
- * hence the X-DNS-Prefetch-Control header next to it.
+ * hence CONNECTION_ALLOWLIST and X-DNS-Prefetch-Control next to it.
  */
 export const APP_CSP = [
   "default-src 'self'",
@@ -32,6 +32,15 @@ export const APP_CSP = [
   "form-action 'none'",
   "webrtc 'block'",
 ].join('; ')
+
+/**
+ * Connection-Allowlist header on every response of a webxdc origin, bootstrap
+ * files included (an app that frames one gets a realm with that page's
+ * policy). Covers what CSP can't: WebRTC, and the preconnect Chrome makes for
+ * a navigation `frame-src` then refuses. Chrome 152+; others ignore it, so
+ * webxdc-guard.ts stays. Mirrored by caddy/routes.caddy.
+ */
+export const CONNECTION_ALLOWLIST = '(response-origin)'
 
 /** `<slug>.webxdc.<app-host>`: one origin per app instance (WEBXDC.md, "The
  * naming rule"). Slugs are [a-z0-9] and fit one DNS label. */

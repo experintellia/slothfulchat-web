@@ -699,7 +699,7 @@ function confirmRisk(): Promise<boolean> {
       el(
         'p',
         {},
-        'This sandbox has not been independently audited. Apps are blocked from the internet, but a malicious app may still find a way to send data off your device — for example over WebRTC or DNS lookups, which a browser cannot switch off for a single page.'
+        'This sandbox has not been independently audited. Apps are blocked from the internet, but a malicious app may still find a way to send data off your device — for example over WebRTC or DNS lookups, which not every browser can switch off for a single page.'
       ),
       el(
         'p',

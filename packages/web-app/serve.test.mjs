@@ -150,6 +150,7 @@ test('a webxdc origin serves only its bootstrap files, framed only by its app', 
   const res = await get('/webxdc-host.html', PORT, xdc)
   assert.equal(res.status, 200)
   assert.equal(res.headers['content-security-policy'], `frame-ancestors http://localhost:${PORT}`)
+  assert.equal(res.headers['connection-allowlist'], '(response-origin)')
   // the app's own files exist on the app origin, never on a webxdc one
   assert.equal((await get('/index.html', PORT, xdc)).status, 404)
   assert.equal((await get('/', PORT, xdc)).status, 404)

@@ -4,7 +4,9 @@
  * it too). It takes WebRTC away from the app: peer connections
  * don't go through Fetch, so no CSP directive the browsers implement reaches
  * them (`webrtc 'block'` is sent, and ignored — Chromium 141), and one STUN
- * or TURN request carries whatever the app put in it.
+ * or TURN request carries whatever the app put in it. Chrome 152+ closes that
+ * with the Connection-Allowlist header (webxdc-origin.ts); this guard is for
+ * every other browser.
  *
  * The constructors go from the app's window and from every frame the app
  * makes, the moment each one exists: every document a frame loads brings

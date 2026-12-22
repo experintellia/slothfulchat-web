@@ -307,7 +307,8 @@ the whole chat database in OPFS) nor read another app's storage. Around it:
 | App CSP on **every** response, set by the SW at serve time | `fetch`/XHR/WebSocket/images/media/fonts from anywhere but its own origin, foreign nested frames, form posts | `APP_CSP`, `webxdc-sw.ts` |
 | Chat app `frame-src` pinned to `*.webxdc.<host>` and the HTML-mail viewer's exact URL | the app navigating **its own frame** with data in the URL — to a foreign server, or to any other URL of the chat app's origin (a server-side endpoint, a page of ours) | a `<meta>` CSP added by `webxdc.ts` everywhere, and the same as a response header where Caddy serves the app (`routes.caddy`) |
 | `frame-guard.js` refuses every same-origin frame but the unsandboxed HTML-mail viewer | belt and braces for the row above: a page of ours that boots in an app's frame | `static/frame-guard.js` |
-| A guard script first in every page of the app, removing WebRTC there and in every frame the app makes | WebRTC, the one way out no CSP the browsers implement reaches — a speed bump, see the known gaps | `webxdc-guard.ts`, injected by `webxdc-sw.ts` |
+| `Connection-Allowlist: (response-origin)` on every response of a webxdc origin | the two ways out no CSP reaches: WebRTC, and the preconnect of a refused navigation — Chrome 152+ only, see the known gaps | `CONNECTION_ALLOWLIST`, `webxdc-sw.ts`, `routes.caddy`, `serve.mjs` |
+| A guard script first in every page of the app, removing WebRTC there and in every frame the app makes | WebRTC in browsers without that header — a speed bump, see the known gaps | `webxdc-guard.ts`, injected by `webxdc-sw.ts` |
 | No internet access, ever | Delta Chat lets an app set as a webxdc *integration* (the maps app) online; core still reports `internetAccess` for one, and the browser edition ignores it — the app CSP is fixed | `APP_CSP`; tested by giving an app that flag |
 | 256 MB cap on the declared unpacked size | a zip bomb from a chat partner freezing or crashing the chat app's thread | `webxdc.ts` |
 | SW refuses top-level navigations | running an app outside the sandbox, driven by an opener | `webxdc-sw.ts` |
@@ -345,8 +346,12 @@ either, unless they come from a split-DNS Caddy.
 (tracked, with what would fix each, in
 [#297](https://github.com/experintellia/slothfulchat-web/issues/297)):
 
-- **WebRTC.** Peer connections don't go through Fetch, so no CSP directive but
-  `webrtc 'block'` reaches them, and the browsers ignore that one (we send it;
+- **WebRTC, outside Chrome 152+.** Chrome 152 and later enforce the
+  `Connection-Allowlist` header, which stops peer connections even with the
+  guard below out of the way (`scripts/test-webxdc-host.mjs`, tested on 153 and
+  159). We found no sign of Firefox or Safari implementing it. For them the
+  rest of this item applies. Peer connections don't go through Fetch, so no CSP
+  directive but `webrtc 'block'` reaches them, and the browsers ignore that one (we send it;
   Chromium 141 still makes a TURN connection with it set). Electron firewalls
   this at the network layer; a page can't. What a page can do,
   `webxdc-guard.ts` does: every page of the app starts with a script that
@@ -360,8 +365,9 @@ either, unless they come from a split-DNS Caddy.
   app that polls a frame while that frame loads one of its pages can sometimes
   take a pristine constructor in the moment before the guard runs
   (`scripts/test-webxdc-host.mjs` shows the race both ways).
-- **DNS via a refused navigation.** When an app navigates its frame somewhere
-  `frame-src` refuses, Chrome has already preconnected to the target — a DNS
+- **DNS via a refused navigation, in Chromium before 152.** The
+  `Connection-Allowlist` header stops this too. Without it: when an app
+  navigates its frame somewhere `frame-src` refuses, Chromium has already preconnected to the target — a DNS
   lookup and a TCP connection to a host name the app chose, so a slow channel
   out (the request itself never goes; Chrome's net log calls it
   `is_preconnect`). Chrome's own "Preload pages" setting (Settings ›

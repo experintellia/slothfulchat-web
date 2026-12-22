@@ -15,11 +15,14 @@
 //      opened top-level does nothing
 //   6. a foreign page cannot frame the bootstrap page (frame-ancestors)
 //   7. wipe empties localStorage, IndexedDB, the Cache API and the SW
+//   8. the Connection-Allowlist header stops what CSP can't: WebRTC (with the
+//      guard out of the way) and the preconnect of a refused navigation
 //
 // The webxdc origins are http://<slug>.webxdc.localhost:<port>, which
 // serve.mjs answers itself (no Caddy needed).
 // Requires packages/web-app assembled+built.
 // Run:  node scripts/test-webxdc-host.mjs
+import { createServer } from 'node:net'
 import { chromium } from 'playwright'
 import { startServers } from './harness.mjs'
 
@@ -70,7 +73,11 @@ window.wipeApp = async origin => {
 `
 
 const launchOpts = {
-  args: ['--host-resolver-rules=MAP *.localhost 127.0.0.1'],
+  args: [
+    // check 8's TURN server is on loopback
+    '--allow-loopback-in-peer-connection',
+    '--host-resolver-rules=MAP *.localhost 127.0.0.1',
+  ],
   ...(process.env.CHROMIUM_BIN ? { executablePath: process.env.CHROMIUM_BIN } : {}),
 }
 const browser = await chromium.launch(launchOpts)
@@ -308,6 +315,67 @@ try {
   )
   check((await b.evaluate(() => localStorage.getItem('secret'))) === null && (await b.textContent('#hi')) === 'hello from the app',
     'wiping one origin leaves another running')
+
+  // 8. Connection-Allowlist, against servers that count TCP connections
+  const counter = () =>
+    new Promise(r => {
+      const c = { n: 0 }
+      const s = createServer(sock => {
+        c.n++
+        sock.on('error', () => {})
+        sock.destroy()
+      })
+      s.unref()
+      s.listen(0, '127.0.0.1', () => r(Object.assign(c, { port: s.address().port })))
+    })
+  const [turnControl, turnApp, turnBoot, nav] = await Promise.all([counter(), counter(), counter(), counter()])
+  const ctx = await browser.newContext()
+  // keep a constructor from before the guard: what an app winning its race has
+  await ctx.addInitScript(() => (window.pristineRTC = window.RTCPeerConnection))
+  const p8 = await ctx.newPage()
+  await p8.goto(`${APP}/__parent`)
+  await p8.evaluate(PARENT)
+  // the pin src/webxdc.ts adds: the navigation below is refused by frame-src
+  await p8.evaluate(src => {
+    const m = document.createElement('meta')
+    m.httpEquiv = 'Content-Security-Policy'
+    m.content = `frame-src ${src}`
+    document.head.append(m)
+  }, `http://*.webxdc.localhost:${PORT}`)
+  await p8.evaluate(([o, f]) => window.openApp(o, f, '/index.html'), [xdc('ccc3'), APP_FILES])
+  await p8.evaluate(o => {
+    const f = document.createElement('iframe')
+    f.src = o + '/webxdc-host.html'
+    document.body.append(f)
+    return new Promise(r => f.addEventListener('load', r, { once: true }))
+  }, xdc('ddd4'))
+  const f8 = slug => p8.frames().find(f => f.url().startsWith(xdc(slug)))
+  // openApp can resolve on the bootstrap page's own load: wait for the app
+  await p8.frameLocator('#app-ccc3').locator('#hi').waitFor()
+  const dial = async (f, { port }) =>
+    f.evaluate(async port => {
+      const pc = new window.pristineRTC({
+        iceServers: [{ urls: `turn:127.0.0.1:${port}?transport=tcp`, username: 'u', credential: 'c' }],
+      })
+      pc.createDataChannel('x')
+      await pc.setLocalDescription(await pc.createOffer())
+      window.keep = pc
+    }, port)
+  await dial(p8, turnControl)
+  await dial(f8('ccc3'), turnApp)
+  await dial(f8('ddd4'), turnBoot)
+  // the navigation ends the frame's document, peer connection and all: let it dial first
+  await p8.waitForTimeout(3000)
+  await f8('ccc3').evaluate(u => void (location.href = u), `http://127.0.0.1:${nav.port}/leak`)
+  await p8.waitForTimeout(3000)
+  check(turnControl.n > 0, `control: a page without the header reaches a TURN server (${turnControl.n})`)
+  // CI runs this a second time on the runner's own Chrome, which has the header
+  const late = Number(browser.version().split('.')[0]) >= 152
+    ? check
+    : (_, name) => console.log(`skip - needs Chrome 152, this is ${browser.version()}: ${name}`)
+  late(turnApp.n === 0, `an app with a pristine RTCPeerConnection does not (${turnApp.n})`)
+  late(turnBoot.n === 0, `nor one from the bootstrap page's realm (${turnBoot.n})`)
+  late(nav.n === 0, `a navigation frame-src refuses makes no connection (${nav.n})`)
 } catch (err) {
   console.error('FAIL:', err)
   failed++

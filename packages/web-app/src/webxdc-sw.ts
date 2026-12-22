@@ -8,7 +8,7 @@
  * entries into the cache, and a header-less one framed by the app would be a
  * document with no CSP at all (the Electron audit's XDC-01-002, same class).
  */
-import { APP_CSP, HOST_FILES, XDC_CACHE, cacheKey, mimeOf, xdcPath } from './webxdc-origin.ts'
+import { APP_CSP, CONNECTION_ALLOWLIST, HOST_FILES, XDC_CACHE, cacheKey, mimeOf, xdcPath } from './webxdc-origin.ts'
 import { guardSource } from './webxdc-guard.ts'
 
 // inline: an external script would leave the page without it for a fetch's
@@ -40,6 +40,7 @@ const respond = (body: BodyInit | null, status: number, type = 'text/plain', ext
       ...extra,
       'content-type': type,
       'content-security-policy': APP_CSP,
+      'connection-allowlist': CONNECTION_ALLOWLIST,
       'x-content-type-options': 'nosniff',
       'x-dns-prefetch-control': 'off',
       'referrer-policy': 'no-referrer',

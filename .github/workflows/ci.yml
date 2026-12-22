@@ -444,6 +444,12 @@ jobs:
       - name: Security check — webxdc origin host + service worker
         run: node scripts/test-webxdc-host.mjs
 
+      # Again on the runner's own Chrome: Playwright's Chromium (149) predates
+      # the Connection-Allowlist header, so only this run checks that it blocks.
+      # Drop it, and its store-apps twin below, once Playwright ships 152+.
+      - name: Security check — webxdc Connection-Allowlist (current Chrome)
+        run: CHROMIUM_BIN="$(command -v google-chrome)" node scripts/test-webxdc-host.mjs
+
       # webxdc e2e (offline, mock madmail, real wasm core, real UI): Alice
       # sends Bob two apps; Bob starts them past the risk dialog, updates flow
       # both ways and replay on reopen, apps can't see each other's storage,
@@ -509,6 +515,9 @@ jobs:
       # reported, not failed.
       - name: E2E test — webxdc store apps (webxdc-test, Realtime Check)
         run: node scripts/test-webxdc-store-apps-e2e.mjs
+
+      - name: E2E test — webxdc store apps under Connection-Allowlist (current Chrome)
+        run: CHROMIUM_BIN="$(command -v google-chrome)" node scripts/test-webxdc-store-apps-e2e.mjs
 
       # HTML email viewer e2e (offline, mock madmail, real wasm core): one
       # account sends a message with crafted hostile HTML to a second; the

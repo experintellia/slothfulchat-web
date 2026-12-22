@@ -13,7 +13,7 @@ import { createServer } from 'node:http'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { extname, join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { HOST_FILES, appOriginOf } from './src/webxdc-origin.ts'
+import { CONNECTION_ALLOWLIST, HOST_FILES, appOriginOf } from './src/webxdc-origin.ts'
 
 const root = process.env.SERVE_ROOT ?? fileURLToPath(new URL('./dist', import.meta.url))
 const PORT = Number(process.env.PORT ?? 8642)
@@ -57,6 +57,7 @@ const server = createServer(async (req, res) => {
     if (xdcApp) {
       if (!HOST_FILES.includes(urlPath)) throw new Error('not a webxdc bootstrap file')
       res.setHeader('content-security-policy', `frame-ancestors ${xdcApp}`)
+      res.setHeader('connection-allowlist', CONNECTION_ALLOWLIST)
       res.setHeader('x-content-type-options', 'nosniff')
     }
     // realpath before the check, so a symlink can't point out of the boundary;

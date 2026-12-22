@@ -100,7 +100,9 @@ Two exceptions, both already encoded in `dist/caddy/routes.caddy` — copy them:
 `/html-email.html` needs `frame-ancestors 'self'` / `X-Frame-Options: SAMEORIGIN`
 (the app frames its own HTML-mail viewer on phones and installed PWAs), and any
 `*.webxdc.` origin needs `frame-ancestors https://<app-host>` (webxdc apps are
-meant to be framed by the app — see [WEBXDC.md](WEBXDC.md)).
+meant to be framed by the app — see [WEBXDC.md](WEBXDC.md)) plus
+`Connection-Allowlist: (response-origin)`, which in Chrome 152+ stops an app
+from connecting anywhere, WebRTC included.
 
 Without such an edge, the only thing standing between the app and a clickjacking
 page is `dist/frame-guard.js`: it runs first in `main.html`, `call-popup.html`
