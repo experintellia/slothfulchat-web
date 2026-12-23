@@ -83,7 +83,7 @@ Later additions:
  .../StickerPacks/ManageStickers.tsx           | 1298 +++++++++++++++++
  .../src/components/StickerPacks/index.tsx     |  581 ++++++++
  .../src/components/StickerPacks/order.ts      |   25 +
- .../StickerPacks/styles.module.scss           |  653 +++++++++
+ .../StickerPacks/styles.module.scss           |  656 +++++++++
  .../attachment/messageAttachment.tsx          |   40 +-
  .../composer/EmojiAndStickerPicker.tsx        |  400 ++++-
  .../src/components/composer/recentStickers.ts |   75 +
@@ -91,7 +91,7 @@ Later additions:
  .../src/components/message/Message.tsx        |   23 +-
  .../frontend/src/tests/recentStickers.test.ts |   58 +
  .../frontend/src/tests/stickerOrder.test.ts   |   25 +
- 17 files changed, 3300 insertions(+), 116 deletions(-)
+ 17 files changed, 3303 insertions(+), 116 deletions(-)
  create mode 100644 packages/frontend/src/backend/stickerPacks.ts
  create mode 100644 packages/frontend/src/components/StickerPacks/ManageStickers.tsx
  create mode 100644 packages/frontend/src/components/StickerPacks/index.tsx
@@ -2361,10 +2361,10 @@ index 0000000000000000000000000000000000000000..4c1c5d0d28e740bb62e7179f5544423a
 +}
 diff --git a/packages/frontend/src/components/StickerPacks/styles.module.scss b/packages/frontend/src/components/StickerPacks/styles.module.scss
 new file mode 100644
-index 0000000000000000000000000000000000000000..c3a76fa4d66fa355a5579e359b7f75996222fa87
+index 0000000000000000000000000000000000000000..776d71e9914691645c1b88ea456fff04468bbc46
 --- /dev/null
 +++ b/packages/frontend/src/components/StickerPacks/styles.module.scss
-@@ -0,0 +1,653 @@
+@@ -0,0 +1,656 @@
 +// Manage Stickers dialog
 +
 +// takes the drops; fills the body so empty space below the packs counts too
@@ -2467,6 +2467,9 @@ index 0000000000000000000000000000000000000000..c3a76fa4d66fa355a5579e359b7f7599
 +  z-index: 1;
 +  top: 24px;
 +  display: flex;
++  // the box is 0 high (it must not push the pack's content down); without
++  // this its pill stretched to that height and lost its background
++  align-items: flex-start;
 +  justify-content: center;
 +  height: 0;
 +  pointer-events: none;
