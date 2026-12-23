@@ -18,26 +18,26 @@ get_webxdc_blob serves a virtual directory: `__webxdc__/avatar/<user id>.jpg`
 is that member's profile image, so ids stay the only handle an app gets
 and contact ids never leave core.
 
-Display names come from Contact::get_display_name_without_email (new):
-the local nickname, else the contact's own name, never the address. Unlike
-upstream's branch, self gets the configured display name rather than the
-localized "Me", matching selfName.
+The display name is the one the member set themselves (Contact::get_authname),
+empty if we don't know it. Upstream's branch prefers the nickname the user
+gave the contact, which an app could send to the chat. Self gets the
+configured display name rather than the localized "Me", matching selfName.
 ---
- deltachat-jsonrpc/src/api.rs | 15 ++++++++
- src/contact.rs               | 11 ++++++
+ deltachat-jsonrpc/src/api.rs | 16 +++++++++
  src/webxdc.rs                | 68 +++++++++++++++++++++++++++++++++---
- 3 files changed, 90 insertions(+), 4 deletions(-)
+ 2 files changed, 80 insertions(+), 4 deletions(-)
 
 diff --git a/deltachat-jsonrpc/src/api.rs b/deltachat-jsonrpc/src/api.rs
-index fe585cf2f1bacfd85b674c051089fd13317f6543..36072e8b2fd2fc2f450a25c549bb7569e90cb183 100644
+index fe585cf2f1bacfd85b674c051089fd13317f6543..449e2821ed8ff70ac9ab5bc76f9c71fc8b11df04 100644
 --- a/deltachat-jsonrpc/src/api.rs
 +++ b/deltachat-jsonrpc/src/api.rs
-@@ -2331,6 +2331,21 @@ async fn get_webxdc_info(
+@@ -2331,6 +2331,22 @@ async fn get_webxdc_info(
          WebxdcMessageInfo::get_for_message(&ctx, MsgId::new(instance_msg_id)).await
      }
  
 +    /// Returns the webxdc member list as (per-app user id, display name) tuples:
 +    /// chat members with a known key, plus self (whose id is `selfAddr`).
++    /// The name is the one the member set themselves (empty if unknown), never the local nickname.
 +    /// `get_webxdc_blob` serves their avatars as `__webxdc__/avatar/<user id>.jpg`.
 +    async fn get_webxdc_memberlist(
 +        &self,
@@ -54,30 +54,8 @@ index fe585cf2f1bacfd85b674c051089fd13317f6543..36072e8b2fd2fc2f450a25c549bb7569
      /// Get href from a WebxdcInfoMessage which might include a hash holding
      /// information about a specific position or state in a webxdc app (optional)
      async fn get_webxdc_href(&self, account_id: u32, info_msg_id: u32) -> Result<Option<String>> {
-diff --git a/src/contact.rs b/src/contact.rs
-index 2f739f943b7b5b98fee07ceec3bc3f911d0af0ed..376279c42d1743708eaada3659b583f934beaa54 100644
---- a/src/contact.rs
-+++ b/src/contact.rs
-@@ -1600,6 +1600,17 @@ pub fn get_display_name(&self) -> &str {
-         &self.addr
-     }
- 
-+    /// Get the name the user gave the contact, else the name the contact gave themselves,
-+    /// else an empty string. Unlike [`Self::get_display_name`], never falls back to the address.
-+    /// For SELF, this is the configured display name, not "Me".
-+    pub fn get_display_name_without_email(&self) -> String {
-+        if !self.name.is_empty() && self.id != ContactId::SELF {
-+            self.name.clone()
-+        } else {
-+            self.authname.clone()
-+        }
-+    }
-+
-     /// Get a summary of name and address.
-     ///
-     /// The returned string is either "Name (email@domain.com)" or just
 diff --git a/src/webxdc.rs b/src/webxdc.rs
-index 9ca1e0f278a9431c4e30b546424d5931bc57fa73..b24d053dde64e1dfcdc7c3e5304919f5fb49c66e 100644
+index 9ca1e0f278a9431c4e30b546424d5931bc57fa73..528ea777a85c0fa6fe8494c3ae22ed49564872c9 100644
 --- a/src/webxdc.rs
 +++ b/src/webxdc.rs
 @@ -36,7 +36,7 @@
@@ -163,17 +141,17 @@ index 9ca1e0f278a9431c4e30b546424d5931bc57fa73..b24d053dde64e1dfcdc7c3e5304919f5
 +    }
 +
 +    /// Returns the webxdc member list as (per-app user id, display name) tuples:
-+    /// chat members with a known key, plus self. The user ids are the same as `selfAddr`
++    /// chat members with a known key, plus self. The name is the one the member set themselves
++    /// (empty if unknown), never the local nickname, which the app could send to the chat.
++    /// The user ids are the same as `selfAddr`
 +    /// on the respective member's device, and avatars are served as
 +    /// `__webxdc__/avatar/<user id>.jpg` by [`Self::get_webxdc_blob`].
 +    pub async fn get_webxdc_memberlist(&self, context: &Context) -> Result<Vec<(String, String)>> {
-+        // TODO: this exposes nicknames the user set locally for a contact,
-+        // which the app could send to the group. Use only the authname instead?
 +        Ok(self
 +            .get_internal_webxdc_memberlist(context)
 +            .await?
 +            .into_iter()
-+            .map(|(contact, id)| (id, contact.get_display_name_without_email()))
++            .map(|(contact, id)| (id, contact.get_authname().to_string()))
 +            .collect())
      }
  

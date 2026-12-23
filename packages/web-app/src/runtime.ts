@@ -111,6 +111,8 @@ function getDefaultSettings() {
     stripTrackingLinks: true,
     // the notice before each new webxdc app's first start (webxdc.ts)
     webxdcWarning: true,
+    // webxdc.getMemberList (webxdc.ts), Settings > Experimental
+    webxdcMemberList: false,
   }
 }
 
@@ -876,6 +878,7 @@ class BrowserRuntime {
       sendToChat: (file, text, accountId) => this._onWebxdcSendToChat?.(file, text, accountId),
       persist: !throwawayRequested(),
       warn: async () => (await this.getDesktopSettings()).webxdcWarning !== false,
+      memberList: async () => (await this.getDesktopSettings()).webxdcMemberList === true,
       // the HTML-mail viewer's link relay: app links to the frontend, web
       // links down the safe-link path
       openLink: (url, accountId) => this.openAppLink(url, accountId),

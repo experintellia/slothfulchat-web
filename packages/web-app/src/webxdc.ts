@@ -23,7 +23,7 @@
 import { unzipSync } from 'fflate'
 import type { Core, T } from '@slothfulchat/core-wasm'
 import { XDC_FRAME_CSS, el, overlayCard, scButton, showOnTop } from './ui-shared'
-import { appEntry, xdcOrigin, xdcPath, xdcSlug } from './webxdc-origin.ts'
+import { AVATAR_DIR, AVATAR_ID, appEntry, xdcOrigin, xdcPath, xdcSlug } from './webxdc-origin.ts'
 import { shimSource } from './webxdc-shim.ts'
 
 type Log = { warn(...a: unknown[]): void; error(...a: unknown[]): void }
@@ -65,6 +65,8 @@ type Deps = {
   persist: boolean
   /** the "warn before opening webxdc apps" setting */
   warn: () => Promise<boolean>
+  /** the experimental "webxdc apps can see chat members" setting */
+  memberList: () => Promise<boolean>
   /** a link an app handed out: mailto:, invites, web links (runtime openAppLink) */
   openLink: (url: string, accountId: number) => void
 }
@@ -76,8 +78,6 @@ const SALT_KEY = 'ui.slothfulchat.webxdc_salt'
  * size up front and never grows past it, so this bounds what a zip bomb from a
  * chat partner can take — synchronously, on this thread. */
 const MAX_UNPACKED = 256 * 1024 * 1024
-/** core's virtual directory of member avatars, `<dir><userId>.jpg` */
-const AVATAR_DIR = '__webxdc__/avatar/'
 /** what core accepts per realtime message (peer_channels.rs) */
 const MAX_REALTIME = 128 * 1024
 /** requests one app may have waiting on the core: enough for any honest app
@@ -358,6 +358,7 @@ export class WebxdcManager {
       sendUpdateMaxSize: info.sendUpdateMaxSize,
       isAppSender: info.isAppSender,
       isBroadcast: info.isBroadcast,
+      memberList: await this.d.memberList(),
     })
     let total = 0
     const entries = unzipSync(await this.d.getCore().fsRead(file), {
@@ -370,19 +371,6 @@ export class WebxdcManager {
       },
     })
     entries['webxdc.js'] = new TextEncoder().encode(shim)
-    // Fork-only member avatars (core/1028). ponytail: snapshotted at open, so a
-    // changed avatar or a new member shows after a reopen, and a big group
-    // fetches every avatar up front; serve them on demand (SW asks the bridge)
-    // if either bites.
-    const members = await this.rpc.getWebxdcMemberlist(p.accountId, msgId)
-    await Promise.all(
-      members.map(async ([id]) => {
-        const name = `${AVATAR_DIR}${id}.jpg`
-        // core errors for a member without an avatar: that file just isn't there
-        const b64 = await this.rpc.getWebxdcBlob(p.accountId, msgId, name).catch(() => null)
-        if (b64) entries[name] = Uint8Array.from(atob(b64), c => c.charCodeAt(0))
-      })
-    )
     // slice(): a stored (uncompressed) entry is a view into the whole archive,
     // and each needs a buffer of its own to be transferred
     return Object.entries(entries).map(([name, data]) => [name, data.slice().buffer as ArrayBuffer])
@@ -537,7 +525,14 @@ export class WebxdcManager {
         if (typeof d.update !== 'string') throw new Error('update must be a JSON string')
         reply(await this.rpc.sendWebxdcStatusUpdate(accountId, msgId, d.update, ''))
       } else if (d.webxdc === 'getMemberList') {
+        // checked here too: the app can post this without our webxdc.js
+        if (!(await this.d.memberList())) throw new Error('the member list is switched off')
         reply(await this.rpc.getWebxdcMemberlist(accountId, msgId))
+      } else if (d.webxdc === 'getAvatar') {
+        // Always on: it takes the member's id, which an app learns from the
+        // member's own updates. Never hand an app more than the one it named.
+        if (!AVATAR_ID.test(d.userId)) throw new Error('bad user id')
+        reply(await this.rpc.getWebxdcBlob(accountId, msgId, `${AVATAR_DIR}${d.userId}.jpg`))
       } else if (d.webxdc === 'sendToChat') {
         const f = d.file
         if (f != null && (typeof f.file_name !== 'string' || typeof f.file_content !== 'string')) {

@@ -159,11 +159,14 @@ exists:
   `get_webxdc_memberlist` returns `(user id, display name)` for each chat
   member with a key plus self, the user id being the per-app hash `selfAddr`
   already uses, and `get_webxdc_blob` serves `__webxdc__/avatar/<id>.jpg` as
-  that member's profile image, so contact ids never reach the app. One change
-  from the branch: self is named by its display name, not the localized "Me".
-  The app side exposes it as `webxdc.getMemberList()` and copies the avatars
-  into the app's origin at open. Upstream candidate once the API is agreed.
-  `core/1028`, `packages/web-app/src/webxdc*.ts`
+  that member's profile image, so contact ids never reach the app. Two changes
+  from the branch: members go by the name they set themselves, never the
+  user's private nickname for them, and self by its display name, not the
+  localized "Me".
+  The app side exposes it as `webxdc.getMemberList()`, only with "Webxdc apps
+  can see chat members" switched on in Settings → Experimental, and serves an
+  avatar to any app that knows the member's id. Upstream candidate once the API
+  is agreed. `core/1028`, `desktop/1072`, `packages/web-app/src/webxdc*.ts`
 - **OpenRPC document for the JSON-RPC API** — one attribute. The
   `deltachat-jsonrpc` crate already enables yerpc's `openrpc` feature and
   every API type already derives `schemars::JsonSchema`, so the generator was
