@@ -374,9 +374,11 @@ try {
   check(!(await counterWin.evaluate(() => document.body.classList.contains('sc-xdc-loading'))), 'loading state is cleared')
 
   // 3. updates both ways
-  const aliceMsg = (await rpc('getMessageIds', alice, (await rpc('getChatlistEntries', alice, 0, null, null))[0], false, false))
   const aliceCounter = await until('alice counter msg', async () => {
-    for (const id of aliceMsg) if ((await rpc('getWebxdcInfo', alice, id).catch(() => null))?.name === 'Shared Counter') return id
+    // every chat: a device message can put the device chat above Bob's
+    for (const chatId of await rpc('getChatlistEntries', alice, 0, null, null))
+      for (const id of await rpc('getMessageIds', alice, chatId, false, false))
+        if ((await rpc('getWebxdcInfo', alice, id).catch(() => null))?.name === 'Shared Counter') return id
   })
   await counter.click('#inc')
   const bobCounter = bobApps['Shared Counter'].id
