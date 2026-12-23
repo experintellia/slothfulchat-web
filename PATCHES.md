@@ -255,6 +255,65 @@ exists:
   next chunk. The staging file stays, so tapping download again resumes where
   it stopped. A whole-message fetch on a server without partial FETCH cannot
   be interrupted and still finishes. `core/1015`, `desktop/1059`
+- **Calendar** — iCalendar attachments (shared `.ics` files and the
+  `text/calendar` part of email invitations) are a new message type,
+  `Viewtype::Calendar` (numbered 7000, far from upstream's 10–90, so a future
+  upstream viewtype can't collide in the database), wired like `Vcard`: the
+  `.ics` suffix upgrades File on send/draft, the receiver checks the content
+  and falls back to File without an event, `Summary1` carries the title for
+  the chat list ("📅 Title"). On the wire it stays a plain `text/calendar`
+  attachment, so other clients see a file. Events are parsed via the
+  `icalendar` and `rrule` crates (+ `chrono-tz`) and indexed in
+  `slothfulchat_calendar_events`; recurring series are stored as a serialized
+  `RRuleSet` and expanded per query, updates and cancellations folded per UID
+  (highest SEQUENCE wins, RECURRENCE-ID overrides replace their occurrence).
+  Windows time-zone names from Outlook map to IANA through a small table,
+  unknown ones fall back to the VTIMEZONE's standard offset. The fork's
+  tables carry a `slothfulchat_` prefix and are created with
+  `IF NOT EXISTS` on open, outside upstream's numbered migrations. Deletion in
+  every form is handled in one place, not in the deletion code paths: before
+  every read and in housekeeping, entries of messages that are deleted or in
+  trash (delete for me / everyone, ephemeral timers, delete-device-after,
+  chat deletion) are dropped. Not SQLite triggers: native backup import
+  copies triggers behind the connection's back (re-creating them made the
+  schema malformed) and they would travel in backups. Drafts, blocked chats
+  and contact requests stay out of the calendar. Indexed on receive and send;
+  older messages, late downloads and plain-File `.ics` (retyped to Calendar)
+  are picked up in housekeeping or on the next query. New JSON-RPC:
+  `get_calendar_events`, `get_calendar_chats`, `get_calendar_msg_events`,
+  `make_calendar_ics`, and `calendarEvent` (with its `rrule`) on messages. In
+  the UI: an event card in the chat and in the draft preview (with an edit
+  button that reopens the form pre-filled until the draft is sent), "Event"
+  in the attachment menu,
+  a Calendar tab in apps & media (month grid + agenda), an all-chats calendar
+  (account menu, Ctrl/Cmd+Shift+Y) with a per-chat colour/toggle sidebar, a
+  calendar button in the chat header, and a "New event" form there.
+  RSVP is a reaction (👍 🤔 👎) on the event message (other reactions of
+  yours stay), so every Delta Chat client can answer; the sender can cancel (a
+  new `.ics` with `METHOD:CANCEL`, `SEQUENCE` + 1), which marks the original
+  message cancelled too. The cancellation is a reply to the invite and shows
+  as an info message that says "Bob cancelled “Title”" in the chat, the chat
+  list and the notification, and jumps to the invite when clicked. That is
+  decided when the message is read (JSON-RPC `isInfo` /
+  `systemMessageType: CalendarCancelled`), not stored as a core system message
+  type, which core would refuse to resend, keep from new broadcast subscribers
+  and send no read receipt for. Only an event's organizer — the sender of its
+  first non-forwarded message, kept in `slothfulchat_calendar_organizers` so
+  deleting that message or forwarding it hands the event to nobody — can update
+  or cancel it, and attendee `METHOD:REPLY` files are not read as versions.
+  Hostile files stay cheap: sub-hourly series aren't expanded, one query steps
+  through at most 200k occurrences, durations are capped and overflow-checked,
+  and TZID path prefixes are matched on their last three parts only. Over
+  pre-messages a Calendar goes out as `File` in the metadata, since other
+  clients don't know the viewtype. Google sends an invite's `.ics` twice (the
+  alternative plus an `invite.ics` attachment); the duplicate part, which has
+  the same blob, is dropped so the mail becomes one message. Single events are
+  written in UTC, so Outlook doesn't get a `TZID` without its `VTIMEZONE`;
+  series keep the zone for DST. Files are named after the event's title, and
+  a non-UTF-8 `.ics` is read as Latin-1. Sent events carry a last
+  paragraph starting with "📅 " that tells clients without calendar support
+  what the event is and how to answer; core strips it from the text and the
+  chat list. `core/1027`, `desktop/1070`
 - **HTML email viewer ("Show Full Message…")** — the browser edition of
   desktop's sandboxed email window: a fullscreen in-app dialog whose content
   is DOMPurify-sanitized and rendered in an iframe with an opaque no-script
@@ -752,6 +811,12 @@ need fork code (webimap, chunked downloads, the wasm port) are in 1000 and up.
   database but no `ChatModified` event told the UI to re-check it (broadcast
   joins already worked, since a broadcast's `can_send` doesn't depend on the
   handshake). Backport of upstream chatmail/core#7735. `core/0004`, `core/0005`
+- Outlook/Exchange/Teams invitations carry the event only as the
+  `text/calendar` alternative of the mail (RFC 6047). Upstream offers it as a
+  `calendar.ics` attachment, but saved the `multipart/alternative` container's
+  mime type and raw body instead of the calendar part's, so the file was not
+  an iCalendar file and nothing could open it. Not yet sent upstream.
+  `core/0006`
 - The context menu's copy entry was gated on `text !== ''`, but the caller
   passes `text || undefined`, so the guard was true for every message and a
   caption-less image always offered a "Copy Text" that copied nothing. It

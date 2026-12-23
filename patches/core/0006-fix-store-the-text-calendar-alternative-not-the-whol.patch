@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: slothfulchat <patches@slothfulchat.invalid>
+Date: Wed, 23 Dec 2026 00:30:29 +0000
+Subject: [PATCH] fix: store the text/calendar alternative, not the whole
+ multipart/alternative
+
+The `text/calendar` part of an RFC 6047 invitation (Outlook, Exchange,
+Teams) is offered as a `calendar.ics` attachment. But it was saved with the
+`multipart/alternative` container's mime type and raw body instead of the
+calendar part's, so the attachment was not an iCalendar file at all:
+nothing could open or import it.
+
+Patch-Range: upstream-fix
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/mimeparser.rs                    | 4 ++--
+ src/receive_imf/receive_imf_tests.rs | 4 ++++
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/mimeparser.rs b/src/mimeparser.rs
+index eda7f8540a87a17387df1bbf0c59294d7953a775..fe76a6049f457c8dcd2c5784466fe039564b1571 100644
+--- a/src/mimeparser.rs
++++ b/src/mimeparser.rs
+@@ -1176,8 +1176,8 @@ async fn handle_multiple(
+                             context,
+                             Viewtype::File,
+                             mimetype,
+-                            &mail.ctype.mimetype.to_lowercase(),
+-                            &mail.get_body_raw()?,
++                            &cur_data.ctype.mimetype.to_lowercase(),
++                            &cur_data.get_body_raw()?,
+                             &filename,
+                             is_related,
+                         )
+diff --git a/src/receive_imf/receive_imf_tests.rs b/src/receive_imf/receive_imf_tests.rs
+index cc6c8af5b5e06be9fb4c01864ab4690793cfb5a1..5c6a19c94c0ef97936c0cab355cf80738cfcb032 100644
+--- a/src/receive_imf/receive_imf_tests.rs
++++ b/src/receive_imf/receive_imf_tests.rs
+@@ -5645,6 +5645,10 @@ async fn test_calendar_alternative() -> Result<()> {
+     assert_eq!(calendar_msg.text, "Subject was here – Hello!");
+     assert_eq!(calendar_msg.viewtype, Viewtype::File);
+     assert_eq!(calendar_msg.get_filename().unwrap(), "calendar.ics");
++    // the file is the calendar part, not the whole multipart/alternative
++    assert_eq!(calendar_msg.get_filemime().unwrap(), "text/calendar");
++    let ics = tokio::fs::read(calendar_msg.get_file(t).unwrap()).await?;
++    assert!(ics.starts_with(b"BEGIN:VCALENDAR"), "{}", String::from_utf8_lossy(&ics));
+ 
+     assert!(calendar_msg.has_html());
+     let html = calendar_msg.get_id().get_html(t).await.unwrap().unwrap();
