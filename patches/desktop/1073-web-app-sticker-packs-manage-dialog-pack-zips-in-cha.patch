@@ -83,7 +83,7 @@ Later additions:
  .../StickerPacks/ManageStickers.tsx           | 1308 +++++++++++++++++
  .../src/components/StickerPacks/index.tsx     |  581 ++++++++
  .../src/components/StickerPacks/order.ts      |   25 +
- .../StickerPacks/styles.module.scss           |  707 +++++++++
+ .../StickerPacks/styles.module.scss           |  719 +++++++++
  .../attachment/messageAttachment.tsx          |   40 +-
  .../composer/EmojiAndStickerPicker.tsx        |  400 ++++-
  .../src/components/composer/recentStickers.ts |   75 +
@@ -91,7 +91,7 @@ Later additions:
  .../src/components/message/Message.tsx        |   23 +-
  .../frontend/src/tests/recentStickers.test.ts |   58 +
  .../frontend/src/tests/stickerOrder.test.ts   |   25 +
- 17 files changed, 3364 insertions(+), 116 deletions(-)
+ 17 files changed, 3376 insertions(+), 116 deletions(-)
  create mode 100644 packages/frontend/src/backend/stickerPacks.ts
  create mode 100644 packages/frontend/src/components/StickerPacks/ManageStickers.tsx
  create mode 100644 packages/frontend/src/components/StickerPacks/index.tsx
@@ -425,10 +425,10 @@ index 262c9daa322e3d7c31c861da58b5063dcf3df405..71d9ff4b36045cc3d8141ea157f987ef
      })
  
 diff --git a/packages/frontend/src/components/Settings/ChatsAndMedia.tsx b/packages/frontend/src/components/Settings/ChatsAndMedia.tsx
-index 3e76a2c458e5d678daae7219ece178ccfa8408c5..3d1229506136dcd8d7cd7b761765944263aa57a8 100644
+index 6f2c73958b7fa7aaaef3b4c2b3437d0ca1c2ce11..67a482fc6768ffcd86a4189bdee7b9ca1dff4f95 100644
 --- a/packages/frontend/src/components/Settings/ChatsAndMedia.tsx
 +++ b/packages/frontend/src/components/Settings/ChatsAndMedia.tsx
-@@ -52,7 +52,7 @@ export default function ChatsAndMedia({ settingsStore }: Props) {
+@@ -58,7 +58,7 @@ export default function ChatsAndMedia({ settingsStore }: Props) {
            <DesktopSettingsSwitch
              settingsKey='hideNewChatSuggestions'
              label='Hide community suggestions'
@@ -2371,10 +2371,10 @@ index 0000000000000000000000000000000000000000..4c1c5d0d28e740bb62e7179f5544423a
 +}
 diff --git a/packages/frontend/src/components/StickerPacks/styles.module.scss b/packages/frontend/src/components/StickerPacks/styles.module.scss
 new file mode 100644
-index 0000000000000000000000000000000000000000..b36a2214367f731485952d70719a14e30b7355f4
+index 0000000000000000000000000000000000000000..ae08e7a6f29ad7194ef16a703dcd010c0c745869
 --- /dev/null
 +++ b/packages/frontend/src/components/StickerPacks/styles.module.scss
-@@ -0,0 +1,707 @@
+@@ -0,0 +1,719 @@
 +// Manage Stickers dialog
 +
 +// takes the drops; fills the body so empty space below the packs counts too
@@ -2398,6 +2398,18 @@ index 0000000000000000000000000000000000000000..b36a2214367f731485952d70719a14e3
 +  margin-bottom: 8px;
 +  border-bottom: 1px solid var(--separatorColor);
 +  background: var(--bgPrimary);
++
++  // on a phone the three buttons wrapped into a two-row pinned header; one
++  // row that scrolls sideways keeps it short (the cut-off button shows more)
++  @media (max-width: 500px) {
++    flex-wrap: nowrap;
++    overflow-x: auto;
++    scrollbar-width: none;
++
++    .toolButton {
++      padding: 6px 10px;
++    }
++  }
 +}
 +
 +// "Your Packs", like a settings section heading

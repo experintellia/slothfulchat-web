@@ -18,9 +18,18 @@
   bot command into the chat's message box for you to send.
 - **Opening file attachments works again.** Clicking a file such as a PDF
   or a zip in a chat did nothing; it now opens or downloads the file.
+- **Check spelling before sending (experimental).** With the grammar checker
+  on, a new switch in Settings → Experimental holds a message back while it
+  still has underlined mistakes. Send then tells you why; Ctrl+click or
+  "Send anyway" sends it as it is.
 - **Write to the developer right away.** "Sloth (Slothful.chat Developer)" in
   New Chat now opens the chat immediately, instead of waiting for an invite
   handshake to finish first.
+- **Webxdc apps run.** Tap "Start" on an app in a chat and it opens in its
+  own window (full screen on a phone), walled off from your chats and from
+  other apps, with updates shared live — realtime games and tools included.
+  The server has to support it (see SELFHOSTING.md). You are warned before a
+  new app runs the first time; Settings › Chats can turn that off.
 - **Click a reaction to react the same way.** Clicking a reaction under a
   message adds that emoji as your reaction, or removes it if it's yours. Who
   reacted with what is now listed at the end of Message Info.
