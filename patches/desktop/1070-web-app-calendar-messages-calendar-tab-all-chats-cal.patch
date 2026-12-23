@@ -30,8 +30,8 @@ like webxdc and vCard drafts do.
 ---
  images/icons/calendar.svg                     |    1 +
  .../AccountListSidebar/AccountItem.tsx        |   10 +
- .../src/components/Calendar/index.tsx         | 1105 +++++++++++++++++
- .../components/Calendar/styles.module.scss    |  556 +++++++++
+ .../src/components/Calendar/index.tsx         | 1320 +++++++++++++++++
+ .../components/Calendar/styles.module.scss    |  690 +++++++++
  .../src/components/ChatView/ChatView.tsx      |   15 +
  packages/frontend/src/components/Gallery.tsx  |   45 +-
  .../frontend/src/components/Icon/index.tsx    |    1 +
@@ -45,7 +45,7 @@ like webxdc and vCard drafts do.
  .../frontend/src/hooks/chat/useMessage.ts     |    2 +-
  packages/frontend/src/keybindings.ts          |    7 +
  packages/frontend/src/stockStrings.ts         |    2 +
- 17 files changed, 1884 insertions(+), 19 deletions(-)
+ 17 files changed, 2233 insertions(+), 19 deletions(-)
  create mode 100644 images/icons/calendar.svg
  create mode 100644 packages/frontend/src/components/Calendar/index.tsx
  create mode 100644 packages/frontend/src/components/Calendar/styles.module.scss
@@ -80,10 +80,10 @@ index 1b6742647c9e289891e17fc9979b6f392f883362..5e178c0164c4505175512cc493069215
          action: async () => {
 diff --git a/packages/frontend/src/components/Calendar/index.tsx b/packages/frontend/src/components/Calendar/index.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b3ca428d9
+index 0000000000000000000000000000000000000000..f6c5438f96597f355958653728017ba3eea3ee16
 --- /dev/null
 +++ b/packages/frontend/src/components/Calendar/index.tsx
-@@ -0,0 +1,1105 @@
+@@ -0,0 +1,1320 @@
 +import React, { useEffect, useMemo, useState } from 'react'
 +import moment from 'moment'
 +import classNames from 'classnames'
@@ -95,7 +95,8 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +import useMessage, { MESSAGE_DEFAULT } from '../../hooks/chat/useMessage'
 +import useTranslationFunction from '../../hooks/useTranslationFunction'
 +import useConfirmationDialog from '../../hooks/dialog/useConfirmationDialog'
-+import { openAttachmentInShell } from '../message/messageFunctions'
++import { parseAndRenderMessage } from '../message/MessageParser'
++import AlertDialog from '../dialogs/AlertDialog'
 +import Button from '../Button'
 +import Icon from '../Icon'
 +import Switch from '../Switch'
@@ -153,11 +154,25 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +  tx: ReturnType<typeof useTranslationFunction>,
 +  cancelled = false
 +) {
-+  const when = moment(start).format(allDay ? 'ddd, ll' : 'ddd, ll LT')
++  // the reader may be elsewhere: a timed event names the sender's zone ("GMT+1")
++  const zone = allDay ? '' : zoneName(start)
++  const when = [moment(start).format(allDay ? 'ddd, ll' : 'ddd, ll LT'), zone]
++    .filter(Boolean)
++    .join(' ')
 +  return `📅 ${tx(cancelled ? 'calendar_hint_cancelled' : 'calendar_hint', [
 +    summary,
 +    when,
 +  ])}`
++}
++
++/** File name of an event's `.ics`: its title, so classic clients don't list "event.ics". */
++export function icsName(summary: string) {
++  return `${
++    summary
++      .replace(/[\\/:*?"<>|\n]+/g, ' ')
++      .trim()
++      .slice(0, 60) || 'event'
++  }.ics`
 +}
 +
 +/** `text` with the hint as its last paragraph. */
@@ -196,9 +211,56 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +      : `${moment(ev.s).format('ll')} – ${last.format('ll')}`
 +  }
 +  const sameDay = moment(ev.e).isSame(ev.s, 'day')
-+  return `${moment(ev.s).format('dddd, LL LT')} – ${moment(ev.e).format(
-+    sameDay ? 'LT' : 'dddd, LL LT'
-+  )}`
++  return [
++    `${moment(ev.s).format('dddd, LL LT')} – ${moment(ev.e).format(
++      sameDay ? 'LT' : 'dddd, LL LT'
++    )}`,
++    // the zone it is shown in; a floating time is the same wall clock everywhere
++    !ev.floating && zoneName(ev.s),
++  ]
++    .filter(Boolean)
++    .join(' ')
++}
++
++/** Short name of the local time zone at `d`, e.g. "GMT+1" or "CET". */
++function zoneName(d: Date) {
++  return new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' })
++    .formatToParts(d)
++    .find(p => p.type === 'timeZoneName')?.value
++}
++
++/** "December 2026", in the locale's own order (2026年12月). */
++function monthTitle(m: moment.Moment) {
++  try {
++    return new Intl.DateTimeFormat(moment.locale(), {
++      month: 'long',
++      year: 'numeric',
++    }).format(m.toDate())
++  } catch {
++    return m.format('MMMM YYYY')
++  }
++}
++
++/** An occurrence that is over: dimmed in the views. */
++function isOver(ev: Occurrence) {
++  return ev.e.getTime() < Date.now()
++}
++
++/** An event that is over, series included: no point answering it any more. */
++function isPast(ev: Occurrence) {
++  return !ev.recurring && isOver(ev)
++}
++
++/** The created event, as `NewEventDialog` hands it to its caller. */
++export type CreatedEvent = {
++  /** the written `.ics`, a temp file */
++  file: string
++  filename: string
++  /** the message, only `withMessage` */
++  text: string | null
++  /** see `calendarHint`; callers that send right away append it */
++  hint: string
++  start: Date
 +}
 +
 +function hiddenChatsKey(accountId: number) {
@@ -228,19 +290,24 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +  const [view, setView] = useState<View>('month')
 +  const [cursor, setCursor] = useState(() => moment().startOf('month'))
 +  const [selectedDay, setSelectedDay] = useState(() => moment().startOf('day'))
-+  const [events, setEvents] = useState<Occurrence[]>([])
++  const [events, setEvents] = useState<Occurrence[] | null>(null)
 +  const [chatCounts, setChatCounts] = useState<T.CalendarChat[]>([])
 +  const [chats, setChats] = useState<Record<number, T.BasicChat>>({})
 +  const [hidden, setHidden] = useState(() => loadHiddenChats(accountId))
 +  const [reload, setReload] = useState(0)
 +
 +  const gridStart = useMemo(() => cursor.clone().startOf('week'), [cursor])
++  // The agenda starts at the selected day when it is in this month (today, by default),
++  // not three weeks back on the 1st.
 +  const [from, to] = useMemo(
 +    () =>
 +      view === 'month'
 +        ? [gridStart, gridStart.clone().add(42, 'days')]
-+        : [cursor, cursor.clone().add(1, 'month')],
-+    [view, cursor, gridStart]
++        : [
++            selectedDay.isSame(cursor, 'month') ? selectedDay : cursor,
++            cursor.clone().add(1, 'month'),
++          ],
++    [view, cursor, gridStart, selectedDay]
 +  )
 +
 +  useEffect(() => {
@@ -303,30 +370,39 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +    }
 +  }
 +
-+  const visible = all ? events.filter(ev => !hidden.has(ev.chatId)) : events
++  const visible = (events ?? []).filter(ev => !all || !hidden.has(ev.chatId))
 +  const chatOf = (ev: T.CalendarEvent) => chats[ev.chatId]
 +
 +  const openEvent = (ev: Occurrence) =>
 +    openDialog(EventDetails, { event: ev, chat: chats[ev.chatId] })
 +
-+  const newEvent = () => {
++  const newEvent = (day = selectedDay) => {
 +    const openForm = (chatId: number) =>
 +      openDialog(NewEventDialog, {
-+        day: selectedDay,
++        day,
 +        withMessage: true,
-+        onCreate: async (file: string, text: string | null, hint: string) => {
++        onCreate: async ({
++          file,
++          filename,
++          text,
++          hint,
++          start,
++        }: CreatedEvent) => {
 +          // Not useMessage's sendMessage: it jumps to the message, which would
 +          // switch chats and close the calendar.
 +          await BackendRemote.rpc.sendMsg(accountId, chatId, {
 +            ...MESSAGE_DEFAULT,
 +            file,
-+            filename: 'event.ics',
++            filename,
 +            viewtype: 'Calendar',
 +            text: withHint(text, hint),
 +          })
 +          if (runtime.getRuntimeInfo().target === 'browser') {
 +            runtime.removeTempFile(file)
 +          }
++          // show where it landed, it may be in another month
++          setCursor(moment(start).startOf('month'))
++          setSelectedDay(moment(start).startOf('day'))
 +          setReload(r => r + 1)
 +        },
 +      })
@@ -351,7 +427,7 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +          aria-label={tx('calendar_previous_month')}
 +          styling='borderless'
 +        >
-+          <Icon icon='chevron-left' size={18} />
++          <Icon icon='chevron-left' size={18} className={styles.flip} />
 +        </Button>
 +        <Button onClick={goToday}>{tx('today')}</Button>
 +        <Button
@@ -359,15 +435,14 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +          aria-label={tx('calendar_next_month')}
 +          styling='borderless'
 +        >
-+          <Icon icon='chevron-right' size={18} />
++          <Icon icon='chevron-right' size={18} className={styles.flip} />
 +        </Button>
-+        <h3 className={styles.title}>{cursor.format('MMMM YYYY')}</h3>
-+        <div role='radiogroup' className={styles.viewSwitch}>
++        <h3 className={styles.title}>{monthTitle(cursor)}</h3>
++        <div role='group' className={styles.viewSwitch}>
 +          {(['month', 'agenda'] as const).map(v => (
 +            <Button
 +              key={v}
-+              role='radio'
-+              aria-checked={view === v}
++              aria-pressed={view === v}
 +              active={view === v}
 +              onClick={() => setView(v)}
 +            >
@@ -375,7 +450,7 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +            </Button>
 +          ))}
 +        </div>
-+        <Button styling='primary' onClick={newEvent}>
++        <Button styling='primary' onClick={() => newEvent()}>
 +          {tx('calendar_new_event')}
 +        </Button>
 +      </div>
@@ -408,6 +483,11 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +            events={visible}
 +            selectedDay={selectedDay}
 +            onSelectDay={setSelectedDay}
++            onShowDay={day => {
++              setSelectedDay(day)
++              setView('agenda')
++            }}
++            onNewEvent={newEvent}
 +            onOpenEvent={openEvent}
 +            chatOf={chatOf}
 +          />
@@ -415,9 +495,10 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +          <Agenda
 +            from={from}
 +            to={to}
-+            events={visible}
++            events={events && visible}
 +            onOpenEvent={openEvent}
-+            chatOf={chatOf}
++            onNewEvent={() => newEvent()}
++            chatOf={all ? chatOf : undefined}
 +          />
 +        )}
 +      </div>
@@ -439,7 +520,11 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +  return (
 +    <button
 +      type='button'
-+      className={classNames(styles.chip, ev.cancelled && styles.cancelled)}
++      className={classNames(
++        styles.chip,
++        ev.cancelled && styles.cancelled,
++        isOver(ev) && styles.past
++      )}
 +      style={{ '--chat-color': chat?.color } as React.CSSProperties}
 +      onClick={e => {
 +        e.stopPropagation()
@@ -452,9 +537,21 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +        <span className={styles.time}>{moment(ev.s).format('LT')}</span>
 +      )}
 +      {ev.summary || '…'}
++      {ev.cancelled && <CancelledForReaders />}
 +    </button>
 +  )
 +}
++
++/** Cancelled is shown by strike-through; screen readers get it said. */
++function CancelledForReaders() {
++  const tx = useTranslationFunction()
++  return (
++    <span className={styles.srOnly}> ({tx('calendar_cancelled_short')})</span>
++  )
++}
++
++/** Chips a day cell shows before "+N". */
++const CHIPS_PER_DAY = 3
 +
 +function MonthGrid({
 +  cursor,
@@ -462,6 +559,8 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +  events,
 +  selectedDay,
 +  onSelectDay,
++  onShowDay,
++  onNewEvent,
 +  onOpenEvent,
 +  chatOf,
 +}: {
@@ -470,9 +569,13 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +  events: Occurrence[]
 +  selectedDay: moment.Moment
 +  onSelectDay: (day: moment.Moment) => void
++  /** the agenda for this day: a busy day doesn't fit its cell */
++  onShowDay: (day: moment.Moment) => void
++  onNewEvent: (day: moment.Moment) => void
 +  onOpenEvent: (ev: Occurrence) => void
 +  chatOf: (ev: Occurrence) => T.BasicChat | undefined
 +}) {
++  const tx = useTranslationFunction()
 +  const days = Array.from({ length: 42 }, (_, i) =>
 +    gridStart.clone().add(i, 'days')
 +  )
@@ -492,11 +595,12 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +            [styles.selected]: day.isSame(selectedDay, 'day'),
 +          })}
 +          onClick={() => onSelectDay(day)}
++          onDoubleClick={() => onNewEvent(day)}
 +        >
 +          <button
 +            type='button'
 +            className={styles.dayNumber}
-+            aria-label={day.format('LL')}
++            aria-label={day.format('dddd, LL')}
 +            aria-pressed={day.isSame(selectedDay, 'day')}
 +            onClick={e => {
 +              e.stopPropagation()
@@ -505,17 +609,37 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +          >
 +            {day.date()}
 +          </button>
-+          {events
-+            .filter(ev => overlapsDay(ev, day))
-+            .map(ev => (
-+              <EventChip
-+                key={`${ev.uid}-${ev.start}`}
-+                ev={ev}
-+                chat={chatOf(ev)}
-+                onOpen={onOpenEvent}
-+                showTime
-+              />
-+            ))}
++          {(() => {
++            const list = events.filter(ev => overlapsDay(ev, day))
++            // the last slot says "+N" rather than clipping events away
++            const shown =
++              list.length > CHIPS_PER_DAY ? CHIPS_PER_DAY - 1 : list.length
++            return (
++              <>
++                {list.slice(0, shown).map(ev => (
++                  <EventChip
++                    key={`${ev.uid}-${ev.start}`}
++                    ev={ev}
++                    chat={chatOf(ev)}
++                    onOpen={onOpenEvent}
++                    showTime
++                  />
++                ))}
++                {list.length > shown && (
++                  <button
++                    type='button'
++                    className={styles.more}
++                    onClick={e => {
++                      e.stopPropagation()
++                      onShowDay(day)
++                    }}
++                  >
++                    {tx('calendar_more', String(list.length - shown))}
++                  </button>
++                )}
++              </>
++            )
++          })()}
 +        </div>
 +      ))}
 +    </div>
@@ -527,15 +651,22 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +  to,
 +  events,
 +  onOpenEvent,
++  onNewEvent,
 +  chatOf,
 +}: {
 +  from: moment.Moment
 +  to: moment.Moment
-+  events: Occurrence[]
++  /** null while loading */
++  events: Occurrence[] | null
 +  onOpenEvent: (ev: Occurrence) => void
-+  chatOf: (ev: Occurrence) => T.BasicChat | undefined
++  onNewEvent: () => void
++  /** all-chats view: names each event's chat */
++  chatOf?: (ev: Occurrence) => T.BasicChat | undefined
 +}) {
 +  const tx = useTranslationFunction()
++  if (!events) {
++    return null
++  }
 +  const days: moment.Moment[] = []
 +  for (const d = from.clone(); d.isBefore(to); d.add(1, 'day')) {
 +    days.push(d.clone())
@@ -544,7 +675,12 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +    .map(day => ({ day, list: events.filter(ev => overlapsDay(ev, day)) }))
 +    .filter(g => g.list.length > 0)
 +  if (groups.length === 0) {
-+    return <p className={styles.empty}>{tx('calendar_no_events')}</p>
++    return (
++      <div className={styles.empty}>
++        <p>{tx('calendar_no_events')}</p>
++        <Button onClick={onNewEvent}>{tx('calendar_new_event')}</Button>
++      </div>
++    )
 +  }
 +  return (
 +    <ol className={styles.agenda}>
@@ -562,10 +698,11 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +              key={`${ev.uid}-${ev.start}`}
 +              className={classNames(
 +                styles.agendaItem,
-+                ev.cancelled && styles.cancelled
++                ev.cancelled && styles.cancelled,
++                isOver(ev) && styles.past
 +              )}
 +              style={
-+                { '--chat-color': chatOf(ev)?.color } as React.CSSProperties
++                { '--chat-color': chatOf?.(ev)?.color } as React.CSSProperties
 +              }
 +              onClick={() => onOpenEvent(ev)}
 +            >
@@ -574,9 +711,15 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +                  ? tx('calendar_all_day')
 +                  : `${moment(ev.s).format('LT')} – ${moment(ev.e).format('LT')}`}
 +              </span>
-+              <span className={styles.summary}>{ev.summary || '…'}</span>
++              <span className={styles.summary}>
++                {ev.summary || '…'}
++                {ev.cancelled && <CancelledForReaders />}
++              </span>
 +              {ev.location && (
 +                <span className={styles.location}>{ev.location}</span>
++              )}
++              {chatOf?.(ev) && (
++                <span className={styles.location}>{chatOf(ev)?.name}</span>
 +              )}
 +            </button>
 +          ))}
@@ -593,20 +736,46 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +}: { event: Occurrence; chat?: T.BasicChat } & DialogProps) {
 +  const tx = useTranslationFunction()
 +  const { jumpToMessage } = useMessage()
-+  const { closeAllDialogs } = useDialog()
++  const { openDialog, closeAllDialogs } = useDialog()
 +  const accountId = selectedAccountId()
 +
 +  const openConfirmation = useConfirmationDialog()
 +  const [msg, setMsg] = useState<T.Message | null>(null)
++  // who answered what: the message's reactions, by contact
++  const [names, setNames] = useState<Record<number, string>>({})
 +  useEffect(() => {
-+    BackendRemote.rpc
-+      .getMessage(accountId, ev.msgId)
-+      .then(setMsg)
-+      .catch(log.error)
++    const load = () =>
++      BackendRemote.rpc
++        .getMessage(accountId, ev.msgId)
++        .then(async m => {
++          setMsg(m)
++          const ids = Object.keys(m.reactions?.reactionsByContact ?? {}).map(
++            Number
++          )
++          const contacts = await BackendRemote.rpc.getContactsByIds(
++            accountId,
++            ids
++          )
++          setNames(
++            Object.fromEntries(
++              Object.values(contacts).map(c => [c.id, c.displayName])
++            )
++          )
++        })
++        .catch(log.error)
++    load()
++    return onDCEvent(accountId, 'ReactionsChanged', ({ msgId }) => {
++      if (msgId === ev.msgId) load()
++    })
 +  }, [accountId, ev.msgId])
 +  const isOwn = msg?.fromId === C.DC_CONTACT_ID_SELF
++  const [cancelling, setCancelling] = useState(false)
 +
-+  const open = () => msg && openAttachmentInShell(msg).catch(log.error)
++  const download = () =>
++    msg?.file &&
++    runtime
++      .downloadFile(msg.file, msg.fileName ?? icsName(ev.summary))
++      .catch(log.error)
 +
 +  // Sends the same events with METHOD:CANCEL to the chat; every client that knows the
 +  // event (and any calendar it was added to) marks it cancelled.
@@ -619,11 +788,13 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +        ev.summary
 +      ),
 +      confirmLabel: tx('calendar_cancel_event'),
++      cancelLabel: tx('calendar_keep_event'),
 +      isConfirmDanger: true,
 +    })
-+    if (!confirmed) {
++    if (!confirmed || cancelling) {
 +      return
 +    }
++    setCancelling(true)
 +    try {
 +      // the whole series is cancelled, so the hint names its first date, not this one
 +      const first =
@@ -638,7 +809,7 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +      await BackendRemote.rpc.sendMsg(accountId, ev.chatId, {
 +        ...MESSAGE_DEFAULT,
 +        file,
-+        filename: 'cancel.ics',
++        filename: icsName(ev.summary),
 +        viewtype: 'Calendar',
 +        // a reply to the invite, so every client shows which event it cancels
 +        quotedMessageId: ev.msgId,
@@ -648,42 +819,72 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +        runtime.removeTempFile(file)
 +      }
 +      onClose()
-+    } catch (err) {
++    } catch (err: any) {
 +      log.error('cancelling the event failed', err)
++      setCancelling(false)
++      openDialog(AlertDialog, { message: err?.message ?? String(err) })
 +    }
 +  }
 +
++  const byContact = msg?.reactions?.reactionsByContact ?? {}
 +  return (
 +    <Dialog onClose={onClose} width={420}>
 +      <DialogHeader title={ev.summary || '…'} onClose={onClose} />
 +      <DialogBody>
 +        <DialogContent>
-+          {ev.cancelled && (
-+            <p className={styles.cancelledNote}>{tx('calendar_cancelled')}</p>
-+          )}
-+          <p>{formatRange(ev, tx)}</p>
-+          {ev.recurring && <p>{tx('calendar_recurring')}</p>}
-+          {ev.location && (
-+            <p>
-+              {tx('location')}: {ev.location}
-+            </p>
-+          )}
-+          {ev.description && (
-+            <p className={styles.description}>{ev.description}</p>
-+          )}
-+          {chat && (
-+            <p className={styles.chatLine}>
-+              <span className={styles.dot} style={{ background: chat.color }} />
-+              {chat.name}
-+            </p>
-+          )}
++          <div className={styles.details}>
++            <CalendarEventCard event={ev} />
++            {ev.cancelled && (
++              <p className={styles.cancelledNote}>{tx('calendar_cancelled')}</p>
++            )}
++            <p>{formatRange(ev, tx)}</p>
++            {ev.description && (
++              <div className={styles.description}>
++                {/* meeting links are usually the point of an invite */}
++                {parseAndRenderMessage(ev.description, false, 0)}
++              </div>
++            )}
++            {chat && (
++              <p className={styles.chatLine}>
++                <span
++                  className={styles.dot}
++                  style={{ background: chat.color }}
++                />
++                {chat.name}
++              </p>
++            )}
++            {msg && (
++              <CalendarRsvp message={msg} tabindexForInteractiveContents={0} />
++            )}
++            {RSVP.map(r => {
++              const who = Object.entries(byContact)
++                .filter(([, emojis]) => emojis.includes(r.emoji))
++                .map(([id]) => names[Number(id)])
++                .filter(Boolean)
++              return (
++                who.length > 0 && (
++                  <p key={r.emoji} className={styles.answers}>
++                    <span aria-hidden>{r.emoji}</span> <b>{tx(r.label)}</b>{' '}
++                    {who.join(', ')}
++                  </p>
++                )
++              )
++            })}
++          </div>
 +        </DialogContent>
 +      </DialogBody>
 +      <DialogFooter>
 +        <FooterActions align='spaceBetween'>
-+          <FooterActionButton onClick={open}>{tx('open')}</FooterActionButton>
++          {/* a file for the user's own calendar app */}
++          <FooterActionButton onClick={download} disabled={!msg?.file}>
++            {tx('download')}
++          </FooterActionButton>
 +          {isOwn && !ev.cancelled && (
-+            <FooterActionButton styling='danger' onClick={cancelEvent}>
++            <FooterActionButton
++              styling='danger'
++              onClick={cancelEvent}
++              disabled={cancelling}
++            >
 +              {tx('calendar_cancel_event')}
 +            </FooterActionButton>
 +          )}
@@ -776,12 +977,7 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +  day: moment.Moment
 +  initial?: T.CalendarEvent
 +  withMessage: boolean
-+  /** `hint`: see `calendarHint`; callers that send right away append it */
-+  onCreate: (
-+    icsFile: string,
-+    text: string | null,
-+    hint: string
-+  ) => Promise<void> | void
++  onCreate: (event: CreatedEvent) => Promise<void> | void
 +} & DialogProps) {
 +  const tx = useTranslationFunction()
 +  const first = initial && toOccurrence(initial)
@@ -818,6 +1014,25 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +    ? Date.parse(`${endDate}T00:00:00Z`) + 86400_000
 +    : new Date(`${endDate}T${endTime}`).getTime()
 +
++  // Moving the start moves the end along, keeping the duration (as every calendar does).
++  const moveStart = (date: string, time: string) => {
++    const length = endMs - startMs
++    setStartDate(date)
++    setStartTime(time)
++    if (!(length >= 0)) {
++      return
++    }
++    const end = moment(
++      allDay
++        ? Date.parse(`${date}T00:00:00`)
++        : new Date(`${date}T${time}`).getTime()
++    ).add(allDay ? length - 86400_000 : length, 'ms')
++    if (end.isValid()) {
++      setEndDate(end.format('YYYY-MM-DD'))
++      if (!allDay) setEndTime(end.format('HH:mm'))
++    }
++  }
++
 +  const send = async () => {
 +    if (sending) {
 +      return
@@ -847,7 +1062,13 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +        allDay,
 +        tx
 +      )
-+      await onCreate(file, text.trim() || null, hint)
++      await onCreate({
++        file,
++        filename: icsName(summary.trim()),
++        text: text.trim() || null,
++        hint,
++        start: allDay ? moment(startDate).toDate() : new Date(startMs),
++      })
 +      onClose()
 +    } catch (err: any) {
 +      setError(err?.message ?? String(err))
@@ -855,13 +1076,8 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +    }
 +  }
 +
-+  // "an hour · Europe/Berlin"; nothing while the range is invalid
-+  const durationHint =
-+    endMs > startMs
-+      ? [moment.duration(endMs - startMs).humanize(), !allDay && timezone]
-+          .filter(Boolean)
-+          .join(' · ')
-+      : null
++  // times are entered in this zone; humanize() would round 90 min to "2 hours"
++  const zoneHint = allDay ? null : timezone
 +
 +  return (
 +    <Dialog onClose={onClose} canOutsideClickClose={false} width={460}>
@@ -911,10 +1127,7 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +                    type='date'
 +                    required
 +                    value={startDate}
-+                    onChange={e => {
-+                      setStartDate(e.target.value)
-+                      if (endDate < e.target.value) setEndDate(e.target.value)
-+                    }}
++                    onChange={e => moveStart(e.target.value, startTime)}
 +                  />
 +                  {!allDay && (
 +                    <input
@@ -922,7 +1135,7 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +                      aria-label={tx('calendar_starts')}
 +                      required
 +                      value={startTime}
-+                      onChange={e => setStartTime(e.target.value)}
++                      onChange={e => moveStart(startDate, e.target.value)}
 +                    />
 +                  )}
 +                  <label htmlFor='event-end-date'>{tx('calendar_ends')}</label>
@@ -944,15 +1157,13 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +                    />
 +                  )}
 +                </div>
-+                {durationHint && (
-+                  <div className={styles.hint}>{durationHint}</div>
-+                )}
++                {zoneHint && <div className={styles.hint}>{zoneHint}</div>}
 +              </div>
 +            </div>
 +            <div className={styles.section}>
 +              <FormIcon d='M17 2l3 3-3 3 M4 11V9a4 4 0 0 1 4-4h12 M7 22l-3-3 3-3 M20 13v2a4 4 0 0 1-4 4H4' />
 +              <div
-+                role='radiogroup'
++                role='group'
 +                aria-label={tx('calendar_repeat')}
 +                className={styles.chips}
 +              >
@@ -960,8 +1171,7 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +                  <button
 +                    key={r}
 +                    type='button'
-+                    role='radio'
-+                    aria-checked={repeat === r}
++                    aria-pressed={repeat === r}
 +                    className={classNames(
 +                      styles.chipOption,
 +                      repeat === r && styles.chipSelected
@@ -987,8 +1197,8 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +              <FormIcon d='M4 6h16 M4 12h16 M4 18h10' />
 +              <textarea
 +                className={styles.plain}
-+                aria-label={tx('calendar_description')}
-+                placeholder={tx('calendar_description')}
++                aria-label={tx('chat_description')}
++                placeholder={tx('chat_description')}
 +                rows={3}
 +                value={description}
 +                onChange={e => setDescription(e.target.value)}
@@ -999,8 +1209,8 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +                <FormIcon d='M4 5h16v11H8l-4 4z' />
 +                <textarea
 +                  className={styles.plain}
-+                  aria-label={tx('calendar_message')}
-+                  placeholder={tx('calendar_message')}
++                  aria-label={tx('chat_input_placeholder')}
++                  placeholder={tx('chat_input_placeholder')}
 +                  rows={2}
 +                  value={text}
 +                  onChange={e => setText(e.target.value)}
@@ -1146,8 +1356,9 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +  tabindexForInteractiveContents: -1 | 0
 +}) {
 +  const tx = useTranslationFunction()
++  const { openDialog } = useDialog()
 +  const event = message.calendarEvent
-+  if (!event || event.cancelled) {
++  if (!event || event.cancelled || isPast(toOccurrence(event))) {
 +    return null
 +  }
 +  const reactions = message.reactions?.reactions ?? []
@@ -1156,8 +1367,8 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +  )?.emoji
 +  return (
 +    <div role='group' aria-label={tx('calendar_rsvp')} className={styles.rsvp}>
++      {/* how many answered what: the reactions bar under the bubble */}
 +      {RSVP.map(r => {
-+        const count = reactions.find(x => x.emoji === r.emoji)?.count ?? 0
 +        const on = mine === r.emoji
 +        return (
 +          <button
@@ -1177,12 +1388,16 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +                    .map(x => x.emoji),
 +                  ...(on ? [] : [r.emoji]),
 +                ])
-+                .catch(log.error)
++                .catch((err: any) => {
++                  log.error(err)
++                  openDialog(AlertDialog, {
++                    message: err?.message ?? String(err),
++                  })
++                })
 +            }
 +          >
 +            <span aria-hidden>{r.emoji}</span>
 +            {tx(r.label)}
-+            {count > 0 && <span className={styles.rsvpCount}>{count}</span>}
 +          </button>
 +        )
 +      })}
@@ -1191,11 +1406,17 @@ index 0000000000000000000000000000000000000000..2721ee9681d311c24ac63d749f44595b
 +}
 diff --git a/packages/frontend/src/components/Calendar/styles.module.scss b/packages/frontend/src/components/Calendar/styles.module.scss
 new file mode 100644
-index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f7dba0478
+index 0000000000000000000000000000000000000000..19a07a6d644547db8b0c46755507817d9f56067f
 --- /dev/null
 +++ b/packages/frontend/src/components/Calendar/styles.module.scss
-@@ -0,0 +1,556 @@
+@@ -0,0 +1,690 @@
++// Lines and small accent text: --separatorColor is #f5f5f5 on white in the light theme,
++// and primary blue is ~2.6:1 there; mixing with the text colour works in every theme.
++$line: color-mix(in srgb, var(--textPrimary) 14%, transparent);
++$accentText: color-mix(in srgb, var(--colorPrimary) 65%, var(--textPrimary));
++
 +.calendar {
++  container-type: inline-size;
 +  display: flex;
 +  flex-direction: column;
 +  height: 100%;
@@ -1210,13 +1431,27 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +  align-items: center;
 +  gap: 6px;
 +  padding: 8px 12px;
-+  border-bottom: 1px solid var(--separatorColor);
++  border-bottom: 1px solid $line;
 +}
 +
 +.title {
-+  margin: 0 auto 0 8px;
++  flex: 1 1 auto;
++  min-width: 0;
++  margin: 0;
++  margin-inline: 8px auto;
 +  font-size: 1.1em;
-+  text-transform: capitalize;
++
++  // capitalize would do every word ("23 De Diciembre De 2026")
++  &::first-letter {
++    text-transform: uppercase;
++  }
++}
++
++// chevrons point the other way in right-to-left layouts
++.flip {
++  :global([dir='rtl']) & {
++    transform: scaleX(-1);
++  }
 +}
 +
 +.viewSwitch {
@@ -1235,10 +1470,36 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +  flex-shrink: 0;
 +  overflow-y: auto;
 +  padding: 8px;
-+  border-inline-end: 1px solid var(--separatorColor);
++  border-inline-end: 1px solid $line;
++}
 +
-+  @media (max-width: 600px) {
++// Narrow pane: the chat filter becomes a row above the grid (hiding it would leave
++// hidden chats hidden with no way back), and chips drop their time.
++@container (max-width: 600px) {
++  .main {
++    flex-direction: column;
++  }
++
++  .sidebar {
++    display: flex;
++    flex-wrap: wrap;
++    gap: 2px 8px;
++    width: auto;
++    max-height: 6.5em;
++    border-inline-end: 0;
++    border-bottom: 1px solid $line;
++
++    .count {
++      display: none;
++    }
++  }
++
++  .chip .time {
 +    display: none;
++  }
++
++  .agendaItem .time {
++    min-width: 0;
 +  }
 +}
 +
@@ -1271,23 +1532,23 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +  font-size: 0.85em;
 +}
 +
-+.hint,
-+.empty {
-+  color: var(--textSecondary);
-+  padding: 8px;
-+}
-+
 +.empty {
 +  flex: 1;
++  display: flex;
++  flex-direction: column;
++  align-items: center;
++  gap: 12px;
++  padding: 40px 8px 8px;
++  color: var(--textSecondary);
 +  text-align: center;
-+  padding-top: 40px;
 +}
 +
 +.month {
 +  flex: 1;
 +  display: grid;
 +  grid-template-columns: repeat(7, minmax(0, 1fr));
-+  grid-template-rows: auto repeat(6, minmax(0, 1fr));
++  // a row never gets smaller than a cell's content, so rows can't overlap
++  grid-template-rows: auto repeat(6, minmax(76px, 1fr));
 +  min-height: 0;
 +  overflow-y: auto;
 +}
@@ -1304,27 +1565,34 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +  display: flex;
 +  flex-direction: column;
 +  gap: 2px;
-+  min-height: 70px;
++  min-width: 0;
 +  padding: 2px 3px;
 +  overflow: hidden;
-+  border-top: 1px solid var(--separatorColor);
-+  border-inline-start: 1px solid var(--separatorColor);
++  border-top: 1px solid $line;
++  border-inline-start: 1px solid $line;
 +  cursor: default;
 +
-+  &.otherMonth {
++  &:hover {
++    background: var(--globalHoverBg);
++  }
++
++  // only the number: dimming the cell would stack with dimmed (past, cancelled) chips
++  &.otherMonth .dayNumber {
 +    opacity: 0.5;
 +  }
 +
 +  &.selected {
-+    background: var(--globalHoverBg);
++    background: color-mix(in srgb, var(--colorPrimary) 10%, transparent);
++    box-shadow: inset 0 0 0 2px var(--colorPrimary);
 +  }
 +}
 +
 +.dayNumber {
 +  align-self: flex-end;
-+  min-width: 1.6em;
++  min-width: 1.8em;
++  height: 1.8em;
 +  padding: 0 4px;
-+  border-radius: 1em;
++  border-radius: 0.9em;
 +  text-align: center;
 +  font-size: 0.85em;
 +  border: 0;
@@ -1332,6 +1600,10 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +  color: inherit;
 +  font-family: inherit;
 +  cursor: pointer;
++
++  &:hover {
++    background: var(--globalHoverBg);
++  }
 +
 +  .today & {
 +    background: var(--colorPrimary);
@@ -1358,6 +1630,35 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +  overflow: hidden;
 +  text-overflow: ellipsis;
 +  cursor: pointer;
++
++  &:hover {
++    background: color-mix(
++      in srgb,
++      var(--chat-color, var(--colorPrimary)) 32%,
++      transparent
++    );
++  }
++}
++
++// "+2 more" for a day with more events than its cell shows
++.more {
++  padding: 0 4px;
++  border: 0;
++  background: transparent;
++  color: $accentText;
++  font: inherit;
++  font-size: 0.8em;
++  text-align: start;
++  cursor: pointer;
++
++  &:hover {
++    text-decoration: underline;
++  }
++}
++
++// over: still there to look up, but out of the way
++.past {
++  opacity: 0.55;
 +}
 +
 +.time {
@@ -1383,11 +1684,14 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +
 +  h4 {
 +    margin: 0 0 4px;
-+    text-transform: capitalize;
++
++    &::first-letter {
++      text-transform: uppercase;
++    }
 +  }
 +
 +  &.today h4 {
-+    color: var(--colorPrimary);
++    color: $accentText;
 +  }
 +}
 +
@@ -1462,7 +1766,7 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +  margin-bottom: 8px;
 +  padding: 6px 0;
 +  border: 0;
-+  border-bottom: 2px solid var(--separatorColor);
++  border-bottom: 2px solid $line;
 +  background: transparent;
 +  font-size: 1.4em !important;
 +  font-weight: 500;
@@ -1479,7 +1783,7 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +  grid-template-columns: 36px minmax(0, 1fr);
 +  align-items: start;
 +  padding: 10px 0;
-+  border-bottom: 1px solid var(--separatorColor);
++  border-bottom: 1px solid $line;
 +
 +  &:last-of-type {
 +    border-bottom: 0;
@@ -1552,7 +1856,7 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +.chipOption {
 +  min-height: 34px;
 +  padding: 6px 12px;
-+  border: 1px solid var(--separatorColor);
++  border: 1px solid $line;
 +  border-radius: 17px;
 +  background: transparent;
 +  color: inherit;
@@ -1580,6 +1884,36 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +  background: transparent;
 +  outline: none;
 +  resize: vertical;
++
++  // borderless by design; the focused field still shows
++  &:focus-visible {
++    box-shadow: inset 0 -2px 0 var(--colorPrimary);
++  }
++}
++
++.section:focus-within .formIcon {
++  color: var(--colorPrimary);
++}
++
++// One visible focus ring for every control of the calendar.
++.chip,
++.more,
++.dayNumber,
++.agendaItem,
++.card,
++.rsvpButton,
++.chipOption,
++.titleInput {
++  &:focus-visible {
++    outline: 2px solid var(--colorPrimary);
++    outline-offset: 1px;
++  }
++}
++
++// chips sit in a cell that clips: keep their ring inside
++.chip:focus-visible,
++.more:focus-visible {
++  outline-offset: -2px;
 +}
 +
 +// Event card (design F): date block + text, a button in chat bubbles.
@@ -1587,13 +1921,15 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +  display: flex;
 +  align-items: stretch;
 +  gap: 12px;
-+  min-width: 240px;
++  min-width: min(240px, 100%);
 +  max-width: 100%;
++  box-sizing: border-box;
 +  padding: 10px;
 +  border: 0;
 +  border-radius: 10px;
-+  background: color-mix(in srgb, var(--colorPrimary) 6%, var(--bgPrimary));
-+  color: var(--textPrimary);
++  // a tint of whatever is behind it: the incoming or outgoing bubble, or a dialog
++  background: color-mix(in srgb, var(--textPrimary) 5%, transparent);
++  color: inherit;
 +  font: inherit;
 +  text-align: start;
 +
@@ -1601,7 +1937,7 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +    cursor: pointer;
 +
 +    &:hover {
-+      background: color-mix(in srgb, var(--colorPrimary) 12%, var(--bgPrimary));
++      background: color-mix(in srgb, var(--textPrimary) 10%, transparent);
 +    }
 +  }
 +}
@@ -1615,12 +1951,12 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +  width: 52px;
 +  padding: 6px 0;
 +  border-radius: 8px;
-+  background: var(--bgPrimary);
++  background: color-mix(in srgb, var(--textPrimary) 7%, transparent);
 +  text-transform: uppercase;
 +}
 +
 +.dateWeekday {
-+  color: var(--colorPrimary);
++  color: $accentText;
 +  font-size: 0.75em;
 +  font-weight: 500;
 +  letter-spacing: 0.04em;
@@ -1641,14 +1977,19 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +  display: flex;
 +  flex-direction: column;
 +  justify-content: center;
++  flex: 1;
 +  gap: 5px;
 +  min-width: 0;
 +}
 +
 +.cardTitle {
++  display: -webkit-box;
++  overflow: hidden;
 +  font-size: 1.1em;
 +  font-weight: 500;
 +  overflow-wrap: anywhere;
++  -webkit-box-orient: vertical;
++  -webkit-line-clamp: 3;
 +}
 +
 +.cardLine {
@@ -1674,13 +2015,13 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +  padding: 1px 7px;
 +  border-radius: 10px;
 +  background: color-mix(in srgb, var(--colorPrimary) 15%, transparent);
-+  color: var(--colorPrimary);
++  color: $accentText;
 +  font-size: 0.85em;
 +}
 +
 +.cardCancelled {
 +  .dateBlock {
-+    background: color-mix(in srgb, var(--colorDanger) 12%, var(--bgPrimary));
++    background: color-mix(in srgb, var(--colorDanger) 14%, transparent);
 +  }
 +
 +  .dateWeekday {
@@ -1725,31 +2066,39 @@ index 0000000000000000000000000000000000000000..47cea9fa98122d0af35f2c696d76f40f
 +  gap: 5px;
 +  min-height: 32px;
 +  padding: 4px 10px;
-+  border: 1px solid var(--separatorColor);
++  border: 1px solid $line;
 +  border-radius: 16px;
-+  background: var(--bgPrimary);
++  background: color-mix(in srgb, var(--textPrimary) 5%, transparent);
 +  color: inherit;
 +  font: inherit;
 +  font-size: 0.85em;
 +  cursor: pointer;
 +
 +  &:hover {
-+    background: var(--globalHoverBg);
++    background: color-mix(in srgb, var(--textPrimary) 10%, transparent);
 +  }
 +}
 +
 +.rsvpOn {
 +  border-color: var(--colorPrimary);
-+  background: color-mix(in srgb, var(--colorPrimary) 15%, var(--bgPrimary));
++  background: color-mix(in srgb, var(--colorPrimary) 18%, transparent);
 +  font-weight: 500;
 +}
 +
-+.rsvpCount {
-+  min-width: 1.4em;
-+  padding: 0 5px;
-+  border-radius: 9px;
-+  background: color-mix(in srgb, var(--textSecondary) 15%, transparent);
-+  text-align: center;
++// Event details: the card, then date, description, chat, answers.
++.details {
++  display: flex;
++  flex-direction: column;
++  gap: 10px;
++  padding-bottom: 12px;
++
++  p {
++    margin: 0;
++  }
++}
++
++.answers {
++  color: var(--textSecondary);
 +}
 diff --git a/packages/frontend/src/components/ChatView/ChatView.tsx b/packages/frontend/src/components/ChatView/ChatView.tsx
 index ff8d2509f9a67145bef1dc01bce50896552ed30f..45802ad1b91a08f660b4abb656bc0ce21fdd266f 100644
@@ -1926,7 +2275,7 @@ index 79d402768c3a8f626d4781fd79b0f90870d00a7e..9a51a034ea4b1cfbab3e637aa94ed9d7
      {
        title: tx('message_input_shortcut_section'),
 diff --git a/packages/frontend/src/components/composer/Composer.tsx b/packages/frontend/src/components/composer/Composer.tsx
-index e36069ce6a40a96d40185025f7ab1ef6cd7b09a9..0209671bc796c8414132d02758ca9077f400c592 100644
+index e36069ce6a40a96d40185025f7ab1ef6cd7b09a9..53a844a82e753aafd6bf4fcf3e5d74e00f722821 100644
 --- a/packages/frontend/src/components/composer/Composer.tsx
 +++ b/packages/frontend/src/components/composer/Composer.tsx
 @@ -17,7 +17,8 @@ import { languageToolConfig } from './languageToolCheck'
@@ -2025,10 +2374,10 @@ index e36069ce6a40a96d40185025f7ab1ef6cd7b09a9..0209671bc796c8414132d02758ca9077
 +                          initial: draftState.calendarEvent,
 +                          withMessage: false,
 +                          // replaces the draft's .ics, the text stays
-+                          onCreate: async (file: string) => {
++                          onCreate: async ({ file, filename }) => {
 +                            await latestAddFileToDraft.current(
 +                              file,
-+                              'event.ics',
++                              filename,
 +                              'Calendar'
 +                            )
 +                            await runtime.removeTempFile(file)
@@ -2047,7 +2396,7 @@ index e36069ce6a40a96d40185025f7ab1ef6cd7b09a9..0209671bc796c8414132d02758ca9077
            ) : (
              <div className='attachment-quote-section is-quote'>
 diff --git a/packages/frontend/src/components/composer/menuAttachment.tsx b/packages/frontend/src/components/composer/menuAttachment.tsx
-index 2a4b8b5085d410f2a16e391c419a410c45bdec18..2a21137c7a80bb354979d49f2ba5d6ad16f24f90 100644
+index 2a4b8b5085d410f2a16e391c419a410c45bdec18..fc6dad75ecbff7e1e0754752ef1040a7203ab94e 100644
 --- a/packages/frontend/src/components/composer/menuAttachment.tsx
 +++ b/packages/frontend/src/components/composer/menuAttachment.tsx
 @@ -21,6 +21,8 @@ import type { T } from '@deltachat/jsonrpc-client'
@@ -2076,8 +2425,8 @@ index 2a4b8b5085d410f2a16e391c419a410c45bdec18..2a21137c7a80bb354979d49f2ba5d6ad
 +    openDialog(NewEventDialog, {
 +      day: moment().startOf('day'),
 +      withMessage: false,
-+      onCreate: async (file: string) => {
-+        await addFileToDraft(file, 'event.ics', 'Calendar')
++      onCreate: async ({ file, filename }) => {
++        await addFileToDraft(file, filename, 'Calendar')
 +        await runtime.removeTempFile(file)
 +        setTimeout(() => focusMessageInput())
 +      },

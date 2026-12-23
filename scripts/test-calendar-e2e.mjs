@@ -120,6 +120,31 @@ try {
     filename: 'picnic.ics',
     viewtype: 'Calendar',
   })
+  // a busy day: four events on the 5th
+  const busy = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//test//test//EN',
+    ...[1, 2, 3, 4].flatMap((i) => [
+      'BEGIN:VEVENT',
+      `UID:busy${i}@test`,
+      `DTSTART:${ym}05T0${i}0000Z`,
+      `DTEND:${ym}05T0${i}3000Z`,
+      `SUMMARY:Busy ${i}`,
+      'END:VEVENT',
+    ]),
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n')
+  const busyPath = await page.evaluate(
+    (text) => window.exp.runtime.writeTempFile('busy.ics', text),
+    busy
+  )
+  await rpc('sendMsg', aliceId, familyId, {
+    file: busyPath,
+    filename: 'busy.ics',
+    viewtype: 'Calendar',
+  })
 
   // 1. event card in the chat, then the chat calendar from the chat header
   await page.locator('.chat-list-item', { hasText: 'Team' }).click()
@@ -150,6 +175,16 @@ try {
   await page.keyboard.press('Control+Shift+Y')
   await chip('Picnic').first().waitFor({ state: 'visible', timeout: 30_000 })
   check(await chip('Kickoff').first().isVisible(), 'all-chats calendar shows both chats')
+  // a busy day doesn't clip events away: "+N more" leads to that day's agenda
+  const more = dialog.getByRole('button', { name: '+2 more' })
+  check(
+    (await more.isVisible()) && (await chip('Busy 3').count()) === 0,
+    'a busy day shows two chips and "+2 more"'
+  )
+  await more.click()
+  await dialog.getByRole('button', { name: /Busy 4/ }).waitFor({ timeout: 10_000 })
+  check(true, '"+2 more" opens the agenda at that day')
+  await dialog.getByRole('button', { name: 'Month', exact: true }).click()
   const teamToggle = dialog.locator('label', { hasText: 'Team' }).locator('input')
   await teamToggle.uncheck()
   check(!(await chip('Kickoff').first().isVisible()), 'unticking a chat hides its events')
@@ -164,7 +199,7 @@ try {
   await page.getByRole('button', { name: 'Send', exact: true }).click()
   await chip('Dinner').first().waitFor({ state: 'visible', timeout: 30_000 })
   check(true, 'event created in the UI shows in the month view')
-  await dialog.getByRole('radio', { name: 'Agenda' }).click()
+  await dialog.getByRole('button', { name: 'Agenda' }).click()
   check(
     await dialog.getByRole('button', { name: /Dinner/ }).first().isVisible(),
     'agenda view lists it'
@@ -183,10 +218,12 @@ try {
   await page.getByTestId('open-attachment-menu').click()
   await page.getByTestId('attach-event').click()
   await page.getByLabel('Title').fill('Lunch')
-  await page.getByRole('radio', { name: 'Weekly' }).click()
+  await page.getByRole('button', { name: 'Weekly' }).click()
   await page.getByRole('button', { name: 'Attach', exact: true }).click()
   const draftCard = page.locator('.attachment-quote-section', { hasText: 'Lunch' })
   await draftCard.waitFor({ timeout: 30_000 })
+  // the form closes once the draft is saved; typing before that types behind a modal
+  await page.getByLabel('Title').waitFor({ state: 'detached', timeout: 30_000 })
   check(true, 'the draft shows the event as a card')
   const composer = page.locator('#composer-textarea-non-edit')
   await composer.fill('lunch?')
@@ -194,7 +231,7 @@ try {
   await page.getByTestId('edit-draft-event').click()
   check(
     (await page.getByLabel('Title').inputValue()) === 'Lunch' &&
-      (await page.getByRole('radio', { name: 'Weekly' }).getAttribute('aria-checked')) === 'true',
+      (await page.getByRole('button', { name: 'Weekly' }).getAttribute('aria-pressed')) === 'true',
     'edit opens the form pre-filled with the draft event'
   )
   await page.getByLabel('Title').fill('Team lunch')
@@ -246,13 +283,17 @@ try {
 
   // 8. cancel
   await sent.getByRole('button', { name: /Team lunch/ }).click()
+  // the details say who answered what
+  const answers = page.locator('dialog p', { hasText: /^👍\s*Going\s+\S/ })
+  await answers.waitFor({ timeout: 10_000 })
+  check(true, `the details list who is going: ${await answers.innerText()}`)
   await page.getByRole('button', { name: 'Cancel event', exact: true }).click()
   await page
     .locator('dialog')
     .last()
     .getByRole('button', { name: 'Cancel event', exact: true })
     .click()
-  await sent.getByText('Cancelled', { exact: true }).waitFor({ timeout: 30_000 })
+  await sent.getByText('Canceled', { exact: true }).waitFor({ timeout: 30_000 })
   check(true, 'the original card shows the event cancelled')
   const after = await rpc('getCalendarEvents', aliceId, familyId, day(1), day(28) + 86400 * 40)
   check(
@@ -271,10 +312,10 @@ try {
   check(
     cancelMsg.isInfo &&
       cancelMsg.systemMessageType === 'CalendarCancelled' &&
-      cancelMsg.text === 'You cancelled “Team lunch”',
+      cancelMsg.text === 'You canceled “Team lunch”',
     'the cancellation is an info message'
   )
-  const info = page.locator('.info-message', { hasText: 'You cancelled “Team lunch”' })
+  const info = page.locator('.info-message', { hasText: 'You canceled “Team lunch”' })
   await info.waitFor({ timeout: 30_000 })
   await info.getByRole('button').click()
   await page.waitForFunction(

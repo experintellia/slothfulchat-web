@@ -37,7 +37,7 @@ index 4a80b57442c7239b983a3dea2ded5dcfe90de120..677b75e698dce1f16a44ff6af0df937d
          "tif" => (Viewtype::File, "image/tiff"),
          "ttf" => (Viewtype::File, "font/ttf"),
 diff --git a/src/mimeparser.rs b/src/mimeparser.rs
-index eda7f8540a87a17387df1bbf0c59294d7953a775..357ea9f32a791135562e0d6edda9fbef0f998541 100644
+index fe76a6049f457c8dcd2c5784466fe039564b1571..16d6b48c45ed0544d59ebe2e74951cb49057b57c 100644
 --- a/src/mimeparser.rs
 +++ b/src/mimeparser.rs
 @@ -848,8 +848,16 @@ fn parse_attachments(&mut self) {

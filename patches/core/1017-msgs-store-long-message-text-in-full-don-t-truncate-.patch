@@ -355,7 +355,7 @@ index 32ee79849b76a5c58bcdaf05404d047fc24beec3..ce8274f94a7bd61fbb65508f9dd1d732
      msg.set_file_from_bytes(&bob, "foo.bar", "content".as_bytes(), None)?;
      let sent = bob.send_msg(chat, &mut msg).await;
 diff --git a/src/mimeparser.rs b/src/mimeparser.rs
-index 357ea9f32a791135562e0d6edda9fbef0f998541..ebd4053b14b16f85edcc4973f2daa5013c4936ab 100644
+index 16d6b48c45ed0544d59ebe2e74951cb49057b57c..338c5c49bfda8115376bfddc7596ec38ad3c4310 100644
 --- a/src/mimeparser.rs
 +++ b/src/mimeparser.rs
 @@ -31,7 +31,7 @@
@@ -481,7 +481,7 @@ index 562ea644a492b8a37db84984a57cb5c1613de55a..679fa62b322f116a08b6893b6c5343f9
  }
  
 diff --git a/src/receive_imf/receive_imf_tests.rs b/src/receive_imf/receive_imf_tests.rs
-index cc6c8af5b5e06be9fb4c01864ab4690793cfb5a1..bc0261f3661e3e18671d43c08e8847de3f7d3e4b 100644
+index 5c6a19c94c0ef97936c0cab355cf80738cfcb032..3ffd2dcfe16c509dad39860545b891e3b2b8c077 100644
 --- a/src/receive_imf/receive_imf_tests.rs
 +++ b/src/receive_imf/receive_imf_tests.rs
 @@ -3609,40 +3609,19 @@ async fn test_big_forwarded_with_big_attachment() -> Result<()> {

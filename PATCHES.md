@@ -305,7 +305,12 @@ exists:
   through at most 200k occurrences, durations are capped and overflow-checked,
   and TZID path prefixes are matched on their last three parts only. Over
   pre-messages a Calendar goes out as `File` in the metadata, since other
-  clients don't know the viewtype. Sent events carry a last
+  clients don't know the viewtype. Google sends an invite's `.ics` twice (the
+  alternative plus an `invite.ics` attachment); the duplicate part, which has
+  the same blob, is dropped so the mail becomes one message. Single events are
+  written in UTC, so Outlook doesn't get a `TZID` without its `VTIMEZONE`;
+  series keep the zone for DST. Files are named after the event's title, and
+  a non-UTF-8 `.ics` is read as Latin-1. Sent events carry a last
   paragraph starting with "📅 " that tells clients without calendar support
   what the event is and how to answer; core strips it from the text and the
   chat list. `core/1027`, `desktop/1070`
@@ -802,6 +807,12 @@ need fork code (webimap, chunked downloads, the wasm port) are in 1000 and up.
   database but no `ChatModified` event told the UI to re-check it (broadcast
   joins already worked, since a broadcast's `can_send` doesn't depend on the
   handshake). Backport of upstream chatmail/core#7735. `core/0004`, `core/0005`
+- Outlook/Exchange/Teams invitations carry the event only as the
+  `text/calendar` alternative of the mail (RFC 6047). Upstream offers it as a
+  `calendar.ics` attachment, but saved the `multipart/alternative` container's
+  mime type and raw body instead of the calendar part's, so the file was not
+  an iCalendar file and nothing could open it. Not yet sent upstream.
+  `core/0006`
 - The context menu's copy entry was gated on `text !== ''`, but the caller
   passes `text || undefined`, so the guard was true for every message and a
   caption-less image always offered a "Copy Text" that copied nothing. It

@@ -82,18 +82,18 @@ rescheduled series takes its older overrides along.
  deltachat-jsonrpc/src/api/types/mod.rs        |    1 +
  deltachat-jsonrpc/typescript/pnpm-lock.yaml   | 2864 +++++++++++++++++
  .../typescript/pnpm-workspace.yaml            |    2 +
- src/calendar.rs                               | 1057 ++++++
- src/calendar/calendar_tests.rs                |  709 ++++
+ src/calendar.rs                               | 1064 ++++++
+ src/calendar/calendar_tests.rs                |  814 +++++
  src/chat.rs                                   |   18 +-
  src/download/post_msg_metadata.rs             |    7 +-
  src/lib.rs                                    |    1 +
  src/message.rs                                |   33 +-
- src/mimeparser.rs                             |   11 +-
+ src/mimeparser.rs                             |   21 +-
  src/receive_imf.rs                            |    4 +
  src/sql.rs                                    |   10 +
  src/stock_str.rs                              |   19 +
  src/summary.rs                                |   29 +-
- 20 files changed, 5078 insertions(+), 42 deletions(-)
+ 20 files changed, 5200 insertions(+), 42 deletions(-)
  create mode 100644 deltachat-jsonrpc/src/api/types/calendar.rs
  create mode 100644 deltachat-jsonrpc/typescript/pnpm-lock.yaml
  create mode 100644 deltachat-jsonrpc/typescript/pnpm-workspace.yaml
@@ -3742,10 +3742,10 @@ index 0000000000000000000000000000000000000000..49c0ad74208df0f3edd27c0dc970067b
 +  esbuild: false
 diff --git a/src/calendar.rs b/src/calendar.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..18e89ecec1b8991f58af78ae2073dbff3c2c4529
+index 0000000000000000000000000000000000000000..ab738ba2d198d15693d0ea58d5dd6e2ab508c597
 --- /dev/null
 +++ b/src/calendar.rs
-@@ -0,0 +1,1057 @@
+@@ -0,0 +1,1064 @@
 +//! # Calendar.
 +//!
 +//! iCalendar attachments (`.ics` files and the `text/calendar` part of email invitations) are
@@ -3969,7 +3969,7 @@ index 0000000000000000000000000000000000000000..18e89ecec1b8991f58af78ae2073dbff
 +        return Vec::new();
 +    };
 +    match tokio::fs::read(&path).await {
-+        Ok(bytes) => parse_ics(&String::from_utf8_lossy(&bytes)),
++        Ok(bytes) => parse_ics(&decode(bytes)),
 +        Err(err) => {
 +            warn!(
 +                context,
@@ -3981,10 +3981,16 @@ index 0000000000000000000000000000000000000000..18e89ecec1b8991f58af78ae2073dbff
 +    }
 +}
 +
++/// iCalendar text is UTF-8 (RFC 5545), but older producers send Latin-1.
++fn decode(bytes: Vec<u8>) -> String {
++    String::from_utf8(bytes)
++        .unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect())
++}
++
 +/// The `Summary1` a valid iCalendar file gets: the title of its first event.
 +/// `None` if the file has no event, then it is not shown as a Calendar message.
 +pub(crate) fn summary_of(bytes: &[u8]) -> Option<String> {
-+    parse_ics(&String::from_utf8_lossy(bytes))
++    parse_ics(&decode(bytes.to_vec()))
 +        .into_iter()
 +        .next()
 +        .map(|r| r.summary)
@@ -4041,7 +4047,7 @@ index 0000000000000000000000000000000000000000..18e89ecec1b8991f58af78ae2073dbff
 +}
 +
 +/// The text a Calendar message shows: without the hint, and for a cancellation
-+/// ([`is_cancellation`]) the info line ("Bob cancelled “Lunch”") followed by
++/// ([`is_cancellation`]) the info line ("Bob canceled “Lunch”") followed by
 +/// the sender's note.
 +pub async fn text(context: &Context, msg: &Message) -> String {
 +    let note = strip_hint(&msg.text);
@@ -4095,7 +4101,7 @@ index 0000000000000000000000000000000000000000..18e89ecec1b8991f58af78ae2073dbff
 +    let path = msg
 +        .get_file(context)
 +        .context("calendar message has no file")?;
-+    let text = String::from_utf8_lossy(&tokio::fs::read(path).await?).into_owned();
++    let text = decode(tokio::fs::read(path).await?);
 +    cancel_ics(&text, time())
 +}
 +
@@ -4466,15 +4472,16 @@ index 0000000000000000000000000000000000000000..18e89ecec1b8991f58af78ae2073dbff
 +
 +fn build_ics(e: &NewCalendarEvent, uid: &str, now: i64) -> Result<String> {
 +    anyhow::ensure!(e.end >= e.start, "event ends before it starts");
++    let rrule = e.rrule.as_deref().filter(|r| !r.is_empty());
++    // A TZID needs a VTIMEZONE for Outlook, which icalendar can't write. Only a series needs
++    // the zone (its wall-clock time across DST); a single event is the same instant in UTC.
++    // ponytail: recurring events still go without VTIMEZONE; write one if Outlook users need it.
++    let timezone = rrule.and(e.timezone.as_deref());
 +    let date_time = |ts: i64| -> Result<DatePerhapsTime> {
 +        let dt = DateTime::from_timestamp(ts, 0).context("timestamp out of range")?;
 +        Ok(if e.all_day {
 +            DatePerhapsTime::Date(dt.date_naive())
-+        } else if let Some(tz) = e
-+            .timezone
-+            .as_deref()
-+            .and_then(|t| t.parse::<chrono_tz::Tz>().ok())
-+        {
++        } else if let Some(tz) = timezone.and_then(|t| t.parse::<chrono_tz::Tz>().ok()) {
 +            CalendarDateTime::WithTimezone {
 +                date_time: dt.with_timezone(&tz).naive_local(),
 +                tzid: tz.name().to_string(),
@@ -4496,7 +4503,7 @@ index 0000000000000000000000000000000000000000..18e89ecec1b8991f58af78ae2073dbff
 +    if !e.description.is_empty() {
 +        ev.description(&e.description);
 +    }
-+    if let Some(rrule) = e.rrule.as_deref().filter(|r| !r.is_empty()) {
++    if let Some(rrule) = rrule {
 +        // Validated here so we never send a rule other clients choke on.
 +        RRule::<Unvalidated>::from_str(rrule).context("invalid RRULE")?;
 +        ev.add_property("RRULE", rrule);
@@ -4805,10 +4812,10 @@ index 0000000000000000000000000000000000000000..18e89ecec1b8991f58af78ae2073dbff
 +mod calendar_tests;
 diff --git a/src/calendar/calendar_tests.rs b/src/calendar/calendar_tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..1eab42678b818942e7f5a82f006a4e3d7f389227
+index 0000000000000000000000000000000000000000..6d9183b6b71b0abcf8f35a986d1498cc8ab907f1
 --- /dev/null
 +++ b/src/calendar/calendar_tests.rs
-@@ -0,0 +1,709 @@
+@@ -0,0 +1,814 @@
 +use super::*;
 +use crate::chat;
 +use crate::contact::ContactId;
@@ -5029,6 +5036,16 @@ index 0000000000000000000000000000000000000000..1eab42678b818942e7f5a82f006a4e3d
 +    );
 +    // Second occurrence is after DST start (29 Mar), wall clock stays 13:00 Berlin.
 +    assert_eq!(r.until, ts("2026-04-03T14:00:00+02:00"));
++    // a single event goes out in UTC: no TZID that Outlook would need a VTIMEZONE for
++    let single = NewCalendarEvent {
++        rrule: None,
++        ..event
++    };
++    let text = build_ics(&single, "uid-2@test", ts("2026-03-01T00:00:00Z")).unwrap();
++    assert!(text.contains("DTSTART:20260327T120000Z"), "{text}");
++    assert!(!text.contains("TZID"), "{text}");
++    // a Latin-1 file reads as Latin-1, not as replacement characters
++    assert_eq!(decode(b"Pl\xe4ne".to_vec()), "Pläne");
 +
 +    let all_day = NewCalendarEvent {
 +        summary: "Trip".to_string(),
@@ -5363,14 +5380,14 @@ index 0000000000000000000000000000000000000000..1eab42678b818942e7f5a82f006a4e3d
 +        "core can still resend it, send receipts for it etc."
 +    );
 +    assert_eq!(last.parent(bob).await?.unwrap().id, bob_invite.id);
-+    let line = "alice@example.org cancelled “Party”";
++    let line = "alice@example.org canceled “Party”";
 +    assert_eq!(text(bob, &last).await, line, "the hint is not shown");
 +    assert_eq!(
 +        last.get_summary(bob, None).await?.text,
 +        format!("📅 {line}")
 +    );
 +    let own = Message::load_from_db(alice, alice.get_last_msg_in(chat_id).await.id).await?;
-+    assert_eq!(text(alice, &own).await, "You cancelled “Party”");
++    assert_eq!(text(alice, &own).await, "You canceled “Party”");
 +
 +    // the same cancellation from someone who isn't the organizer is no info message
 +    let mut fake = Message::new(Viewtype::File);
@@ -5516,6 +5533,101 @@ index 0000000000000000000000000000000000000000..1eab42678b818942e7f5a82f006a4e3d
 +    let ev = get_events(bob, None, ts(DEC.0), ts(DEC.1)).await?;
 +    assert!(!ev.is_empty() && ev.iter().all(|e| e.cancelled), "{ev:?}");
 +    assert!(is_cancellation(bob, &cancel).await);
++    Ok(())
++}
++
++const INVITE_ICS: &str = "BEGIN:VCALENDAR\r
++METHOD:REQUEST\r
++PRODID:test\r
++VERSION:2.0\r
++BEGIN:VEVENT\r
++UID:invite@example.net\r
++DTSTART:20261210T090000Z\r
++DTEND:20261210T100000Z\r
++SUMMARY:Planning\r
++END:VEVENT\r
++END:VCALENDAR\r
++";
++
++/// Outlook sends the event only as the text/calendar alternative of the mail.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn test_outlook_invite_becomes_an_event() -> Result<()> {
++    let mut tcm = TestContextManager::new();
++    let t = &tcm.alice().await;
++    t.allow_unencrypted().await?;
++    let raw = format!(
++        "From: Bob <bob@example.net>\r
++To: alice@example.org\r
++Subject: Invitation: Planning\r
++Date: Mon, 30 Nov 2026 10:15:52 +0000\r
++Message-ID: <outlook@example.net>\r
++MIME-Version: 1.0\r
++Content-Type: multipart/alternative; boundary=\"b\"\r
++\r
++--b\r
++Content-Type: text/plain; charset=utf-8\r
++\r
++Let's plan.\r
++--b\r
++Content-Type: text/html; charset=utf-8\r
++\r
++<b>Let's plan.</b>\r
++--b\r
++Content-Type: text/calendar; charset=utf-8; method=REQUEST\r
++\r
++{INVITE_ICS}--b--\r
++"
++    );
++    let received = crate::receive_imf::receive_imf(t, raw.as_bytes(), false)
++        .await?
++        .unwrap();
++    assert_eq!(received.msg_ids.len(), 1);
++    let msg = Message::load_from_db(t, received.msg_ids[0]).await?;
++    assert_eq!(msg.viewtype, Viewtype::Calendar);
++    assert_eq!(msg_events(t, &msg).await[0].summary, "Planning");
++    Ok(())
++}
++
++/// Google sends it twice: as the alternative and as an invite.ics attachment.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn test_google_invite_is_one_message() -> Result<()> {
++    let mut tcm = TestContextManager::new();
++    let t = &tcm.alice().await;
++    t.allow_unencrypted().await?;
++    let raw = format!(
++        "From: Bob <bob@example.net>\r
++To: alice@example.org\r
++Subject: Invitation: Planning\r
++Date: Mon, 30 Nov 2026 10:15:52 +0000\r
++Message-ID: <google@example.net>\r
++MIME-Version: 1.0\r
++Content-Type: multipart/mixed; boundary=\"m\"\r
++\r
++--m\r
++Content-Type: multipart/alternative; boundary=\"a\"\r
++\r
++--a\r
++Content-Type: text/plain; charset=utf-8\r
++\r
++Let's plan.\r
++--a\r
++Content-Type: text/calendar; charset=utf-8; method=REQUEST\r
++\r
++{INVITE_ICS}--a--\r
++--m\r
++Content-Type: application/ics; name=\"invite.ics\"\r
++Content-Disposition: attachment; filename=\"invite.ics\"\r
++\r
++{INVITE_ICS}--m--\r
++"
++    );
++    let received = crate::receive_imf::receive_imf(t, raw.as_bytes(), false)
++        .await?
++        .unwrap();
++    assert_eq!(received.msg_ids.len(), 1, "text and the event, once");
++    let msg = Message::load_from_db(t, received.msg_ids[0]).await?;
++    assert_eq!(msg.viewtype, Viewtype::Calendar);
++    assert!(msg.text.contains("Let's plan."), "{}", msg.text);
 +    Ok(())
 +}
 diff --git a/src/chat.rs b/src/chat.rs
@@ -5671,7 +5783,7 @@ index 222de7f560520ee14c7bf1c62213fd31626ada10..e643d910e7a681a61adff33cd418b5f2
      }
  }
 diff --git a/src/mimeparser.rs b/src/mimeparser.rs
-index ebd4053b14b16f85edcc4973f2daa5013c4936ab..98f5e120a22a558df00654f4dc6f9d00b3fc5fc1 100644
+index 338c5c49bfda8115376bfddc7596ec38ad3c4310..0231f4ab4059345df21f70d1eee08741ddc052fd 100644
 --- a/src/mimeparser.rs
 +++ b/src/mimeparser.rs
 @@ -811,6 +811,7 @@ fn squash_attachment_parts(&mut self) {
@@ -5682,16 +5794,33 @@ index ebd4053b14b16f85edcc4973f2daa5013c4936ab..98f5e120a22a558df00654f4dc6f9d00
                      | Viewtype::File
                      | Viewtype::Webxdc => true,
                      Viewtype::Unknown | Viewtype::Text | Viewtype::Call => false,
-@@ -1182,7 +1183,7 @@ async fn handle_multiple(
+@@ -881,6 +882,16 @@ async fn parse_headers(&mut self, context: &Context) -> Result<()> {
+         self.parse_system_message_headers();
+         self.parse_avatar_headers(context)?;
+         self.parse_videochat_headers();
++        // Google sends an invite's .ics twice: as the RFC 6047 text/calendar alternative and
++        // as an `application/ics` attachment (a File). Same bytes, same blob: keep the first,
++        // the Calendar, so text and event squash into one message.
++        let mut calendars = std::collections::HashSet::new();
++        self.parts.retain(|p| {
++            !matches!(p.typ, Viewtype::Calendar | Viewtype::File)
++                || p.param
++                    .get(Param::File)
++                    .is_none_or(|f| calendars.insert(f.to_string()))
++        });
+         if self.delivery_report.is_none() {
+             self.squash_attachment_parts();
+         }
+@@ -1182,7 +1193,7 @@ async fn handle_multiple(
                              .unwrap_or_else(|| "calendar.ics".to_string());
                          self.do_add_single_file_part(
                              context,
 -                            Viewtype::File,
 +                            Viewtype::Calendar,
                              mimetype,
-                             &mail.ctype.mimetype.to_lowercase(),
-                             &mail.get_body_raw()?,
-@@ -1548,6 +1549,13 @@ async fn do_add_single_file_part(
+                             &cur_data.ctype.mimetype.to_lowercase(),
+                             &cur_data.get_body_raw()?,
+@@ -1548,6 +1559,13 @@ async fn do_add_single_file_part(
              } else {
                  Viewtype::File
              }
@@ -5705,7 +5834,7 @@ index ebd4053b14b16f85edcc4973f2daa5013c4936ab..98f5e120a22a558df00654f4dc6f9d00
          } else if msg_type == Viewtype::Image
              || msg_type == Viewtype::Gif
              || msg_type == Viewtype::Sticker
-@@ -2279,6 +2287,7 @@ fn get_mime_type(
+@@ -2279,6 +2297,7 @@ fn get_mime_type(
      let viewtype = match mimetype.type_() {
          mime::TEXT => match mimetype.subtype() {
              mime::VCARD => Viewtype::Vcard,
@@ -5757,7 +5886,7 @@ index 6ffa5f1a9dabdb9cb8972c0fe3ef26fd272064d7..523ab4fd85375567ba8c14717cc381cc
          .await
          .context("Failed to prune connection history")
 diff --git a/src/stock_str.rs b/src/stock_str.rs
-index b71bcfb2597ce68080599764c5341fe2949dbb45..d2c1df8bfdce8393f8e21bf1a44eed43c5c003aa 100644
+index b71bcfb2597ce68080599764c5341fe2949dbb45..fa2ee24ce9881ec46cc31d4546b0c930908af02d 100644
 --- a/src/stock_str.rs
 +++ b/src/stock_str.rs
 @@ -419,6 +419,13 @@ pub enum StockMessage {
@@ -5766,10 +5895,10 @@ index b71bcfb2597ce68080599764c5341fe2949dbb45..d2c1df8bfdce8393f8e21bf1a44eed43
      MessagesAreE2ee = 242,
 +
 +    // slothfulchat-web fork strings, numbered far from upstream's.
-+    #[strum(props(fallback = "You cancelled “%1$s”"))]
++    #[strum(props(fallback = "You canceled “%1$s”"))]
 +    CalendarYouCancelled = 7000,
 +
-+    #[strum(props(fallback = "%1$s cancelled “%2$s”"))]
++    #[strum(props(fallback = "%1$s canceled “%2$s”"))]
 +    CalendarCancelledBy = 7001,
  }
  
@@ -5778,7 +5907,7 @@ index b71bcfb2597ce68080599764c5341fe2949dbb45..d2c1df8bfdce8393f8e21bf1a44eed43
      }
  }
  
-+/// Stock string: `You cancelled “%1$s”` or `%1$s cancelled “%2$s”`, for a calendar event.
++/// Stock string: `You canceled “%1$s”` or `%1$s canceled “%2$s”`, for a calendar event.
 +pub(crate) async fn calendar_cancelled(context: &Context, by: ContactId, title: &str) -> String {
 +    if by == ContactId::SELF {
 +        translated(context, StockMessage::CalendarYouCancelled).replace1(title)
