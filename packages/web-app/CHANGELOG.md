@@ -28,6 +28,10 @@
   with suggested fixes. Pick Harper, which checks English right on your
   device (a one-time ~15 MB download), or LanguageTool for more languages,
   on languagetool.org or a server you run yourself — your text is sent there.
+- **Webxdc apps can show who is in the chat** (experimental, this app only).
+  Turn on "Webxdc apps can see chat members" in Settings → Experimental to
+  give apps the member list. Nicknames you gave your contacts stay private.
+  Profile pictures of members who used an app work without it.
 - **Long bios and group descriptions fold away.** A bot that lists all its
   commands in its bio no longer pushes the rest of its profile off-screen;
   bios and group or channel descriptions show 8 lines with a "Show more" link,

@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: slothfulchat <patches@slothfulchat.invalid>
+Date: Wed, 23 Dec 2026 03:08:45 +0000
+Subject: [PATCH] web-app: opt-in switch for the webxdc member list in
+ Experimental features
+
+Webxdc apps in the browser edition can ask who is in the chat
+(webxdc.getMemberList, slothfulchat-web's webxdc.ts), which shows them people
+who never used the app. A desktop setting (webxdcMemberList, off by default)
+read by the web runtime decides whether they get to.
+---
+ .../src/components/Settings/ExperimentalFeatures.tsx        | 6 ++++++
+ packages/shared/shared-types.d.ts                           | 2 ++
+ packages/shared/state.ts                                    | 1 +
+ 3 files changed, 9 insertions(+)
+
+diff --git a/packages/frontend/src/components/Settings/ExperimentalFeatures.tsx b/packages/frontend/src/components/Settings/ExperimentalFeatures.tsx
+index 9b8da709eaf9ddb30f3ecbab00ee4c9bcbd55bf4..6ccb49965ab0bb39889e87e2013b830d9a875719 100644
+--- a/packages/frontend/src/components/Settings/ExperimentalFeatures.tsx
++++ b/packages/frontend/src/components/Settings/ExperimentalFeatures.tsx
+@@ -139,6 +139,12 @@ export function ExperimentalFeatures() {
+         description='Show how many replies a message has next to its time; click it to see just that reply thread, as a list or a tree. Off by default (experimental).'
+         forkAdded
+       />
++      <DesktopSettingsSwitch
++        settingsKey='webxdcMemberList'
++        label='Webxdc apps can see chat members'
++        description='Lets every webxdc app you open list the members of its chat: the names they set for themselves and their profile pictures. Nicknames you gave them stay private. Applies the next time an app is opened. Off by default (experimental).'
++        forkAdded
++      />
+       <DesktopSettingsSwitch
+         settingsKey='enableOnDemandLocationStreaming'
+         label={tx('pref_on_demand_location_streaming')}
+diff --git a/packages/shared/shared-types.d.ts b/packages/shared/shared-types.d.ts
+index 3f9427aaba98c4cedcba68eb8e30a9da4c3b6914..a25e0af42301fe8e75cde73fe55f670affc764e9 100644
+--- a/packages/shared/shared-types.d.ts
++++ b/packages/shared/shared-types.d.ts
+@@ -45,6 +45,8 @@ export interface DesktopSettingsType {
+   stripTrackingLinks: boolean
+   /** webapp: the security notice before a webxdc app's first start on this device. On by default. */
+   webxdcWarning: boolean
++  /** webapp: give webxdc apps getMemberList(). Off by default (experimental). */
++  webxdcMemberList: boolean
+   /** webapp: composer :emoji: completion menu. On by default. */
+   experimentalCompletionMenu: boolean
+   /** webapp: estimated time-to-read next to the unread badge. Off by default (experimental). */
+diff --git a/packages/shared/state.ts b/packages/shared/state.ts
+index 9625c4cae687f4101f052f275270931f157accac..2974efbeedd3e13da3849900a290c8ce5ea63c4d 100644
+--- a/packages/shared/state.ts
++++ b/packages/shared/state.ts
+@@ -17,6 +17,7 @@ export function getDefaultState(): DesktopSettingsType {
+     linkPreviewSuggestions: false,
+     stripTrackingLinks: true,
+     webxdcWarning: true,
++    webxdcMemberList: false,
+     experimentalCompletionMenu: true,
+     experimentalUnreadReadTime: false,
+     experimentalReplyThreads: false,

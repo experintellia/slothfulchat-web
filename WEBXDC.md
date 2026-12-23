@@ -183,6 +183,44 @@ swarm forms is dropped (realtime is best effort by design), and two peers
 advertising at the very same moment can each drop the other's connection in
 iroh-gossip 0.35 — reopening the app recovers.
 
+## Fork-only APIs (experimental)
+
+**Not in upstream Delta Chat.** These come from Simon Laux's unmerged
+experiment (core `simon/webxdc-memberlist-and-avatars`, desktop
+`simon/webxdc-memberlist`) and may change or disappear. An app must
+feature-detect them and keep working without:
+
+```js
+// only where the user switched it on: Settings › Experimental › "Webxdc apps
+// can see chat members". [[userId, displayName], ...]: chat members with a
+// known key, plus self
+if (window.webxdc.getMemberList) {
+  for (const [userId, name] of await webxdc.getMemberList()) { /* ... */ }
+}
+// always on, for any userId the app knows, such as a selfAddr from an update
+const img = new Image()
+img.src = `/__webxdc__/avatar/${userId}.jpg` // 404 when that member has none
+```
+
+- `userId` is the hash `selfAddr` uses, so it is per app instance (it can't
+  be matched across apps or chats) and equals the `selfAddr` that member's
+  own device reports — status updates can be matched to members.
+- `displayName` is the public name the member set for themselves, or empty if
+  this device doesn't know it. Never the address, and never the nickname the
+  user gave the contact: an app could send that to the chat. Self is the
+  configured display name.
+- The member list is off by default, because it shows an app people who never
+  used it. The switch takes effect when an app is next opened.
+- An avatar needs the member's id, which an app otherwise learns only from that
+  member's own updates. So avatars are fetched one by one, on request: the
+  service worker asks the page's `webxdc.js`, which asks the chat app. They are
+  not copied into the app's origin at open, where the app could list them and
+  learn every member's id. A page must load `webxdc.js` for them to work.
+  Entries an archive ships under `__webxdc__/avatar/` are dropped.
+
+The switch: `desktop/1072`. Core side: `core/1028` (`getWebxdcMemberlist`, and the `__webxdc__/avatar/`
+virtual directory in `getWebxdcBlob`).
+
 ## DNS and TLS: multi-label vs one-label
 
 This distinction is repeatedly mis-remembered, so it is written down once here.

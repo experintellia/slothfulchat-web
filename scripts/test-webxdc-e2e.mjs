@@ -27,6 +27,10 @@
 //      with a message instead of inflating on the chat app's thread (zip bomb)
 //  11. on a phone the app floats in the page, full screen, and the back
 //      gesture closes it
+//  12. fork-only: no getMemberList until it is switched on, then both members
+//      under their per-app ids and public names (never a private nickname);
+//      avatars load by id from the app's own origin, are not listed in its
+//      storage, and the archive's own __webxdc__/avatar/ entries are dropped
 //
 // CADDY=1 runs it all behind a real Caddy instead: the shipped routes.caddy and
 // Caddyfile.example with only the operator's edits, `tls internal`, on a
@@ -50,6 +54,7 @@ import { script, startServers } from './harness.mjs'
 import { startMockMadmail } from './mock-madmail.mjs'
 
 const PORT = Number(process.env.APP_PORT ?? 8684)
+const PROXY_PORT = Number(process.env.PROXY_PORT ?? 8641)
 const CADDY = process.env.CADDY === '1'
 const HOST = CADDY ? `chat.slothful.test:${PORT}` : `localhost:${PORT}`
 const APP = `${CADDY ? 'https' : 'http'}://${HOST}`
@@ -114,6 +119,7 @@ const COUNTER = storedZip({
     <h1>Shared Counter</h1><p class=me>Hi <b id=me></b> — taps are shared with the chat.</p>
     <div class=count id=count>0</div><button id=inc>+1</button><ul id=log></ul>
     <script src="webxdc.js"></script><script src="app.js"></script>`,
+  '__webxdc__/avatar/spoof.jpg': icon, // a real image: only the drop keeps it out
   'app.js': `document.getElementById('me').textContent = webxdc.selfName
     window.received = []
     webxdc.setUpdateListener(u => {
@@ -194,7 +200,7 @@ if (CADDY) {
 // the bridge only so the app doesn't toast "bridge not reachable" over the shots
 const { cleanup: stopServers, watchdog } = await startServers({
   app: CADDY ? undefined : PORT,
-  proxy: 8641,
+  proxy: PROXY_PORT,
   proxyStdio: 'pipe',
   settleMs: CADDY ? 2500 : 700,
   watchdogMs: 480_000,
@@ -269,7 +275,7 @@ const startApp = name => page.locator('.message .webxdc', { hasText: name }).get
 
 try {
   if (SHOTS) await mkdir(SHOTS, { recursive: true })
-  await page.goto(`${APP}/main.html`)
+  await page.goto(`${APP}/main.html?proxy=ws://localhost:${PROXY_PORT}`)
   await page.waitForFunction(() => window.__coreSystemInfo, null, { timeout: 120_000 })
   if (CADDY) {
     const main = await caddyGet(HOST, '/main.html')
@@ -292,6 +298,11 @@ try {
   }
   const alice0 = await setup('Alice Sender')
   const bob0 = await setup('Bob Reader')
+  const avatar = await page.evaluate(
+    ([f, b64]) => window.exp.runtime.writeTempFileFromBase64(f, b64),
+    ['me.png', icon.toString('base64')]
+  )
+  await rpc('setConfig', bob0, 'selfavatar', avatar)
   const [bobContact] = await rpc('importVcardContents', alice0, await rpc('makeVcard', bob0, [1]))
   await rpc('importVcardContents', bob0, await rpc('makeVcard', alice0, [1]))
   const aliceChat = await rpc('createChatByContactId', alice0, bobContact)
@@ -379,12 +390,40 @@ try {
   await until('Alice\'s update shows in Bob\'s open app', () =>
     counter.evaluate(() => window.received.some(p => p.who === 'Alice Sender')))
   check(true, 'Alice\'s update arrives live in Bob\'s open app')
+
+  // 12a. fork-only: member list off by default, avatars by id
+  const selfAddr = await counter.evaluate(() => webxdc.selfAddr)
+  const aliceAddr = (await rpc('getWebxdcInfo', alice, aliceCounter)).selfAddr
+  check(await counter.evaluate(() => !('getMemberList' in webxdc)), 'no getMemberList unless switched on')
+  const forged = await counter.evaluate(
+    app => new Promise(r => {
+      addEventListener('message', e => e.data?.id === 'forged' && r(e.data))
+      parent.postMessage({ webxdc: 'getMemberList', id: 'forged' }, app)
+    }),
+    APP
+  )
+  check(/switched off/.test(forged.error) && !forged.result, `nor by posting the call itself (${forged.error})`)
+  const loads = src =>
+    counter.evaluate(
+      s => new Promise(r => Object.assign(new Image(), { onload: e => r(e.target.naturalWidth > 0), onerror: () => r(false), src: s })),
+      src
+    )
+  check(await loads(`/__webxdc__/avatar/${selfAddr}.jpg`), 'Bob\'s avatar loads from the app\'s own origin')
+  check(!(await loads(`/__webxdc__/avatar/${aliceAddr}.jpg`)), 'Alice, without one, has no avatar file')
+  check(!(await loads('/__webxdc__/avatar/spoof.jpg')), 'the archive cannot plant avatars')
+  const cached = await counter.evaluate(async () => {
+    const urls = []
+    for (const c of await caches.keys()) for (const r of await (await caches.open(c)).keys()) urls.push(r.url)
+    return urls
+  })
+  check(cached.length > 0 && !cached.some(u => u.includes('avatar')), 'the app\'s storage lists no members\' avatars')
   await shot('3-app-window', counterWin)
 
   // 4. close + reopen
   await counter.evaluate(() => localStorage.setItem('kept', 'yes'))
   await counterWin.close()
   check(!(await windowOpen('Shared Counter')), 'closing the window closes the app')
+  await page.evaluate(() => window.exp.runtime.setDesktopSetting('webxdcMemberList', true))
   await startApp('Shared Counter')
   const counterWin2 = await appWindow('Shared Counter')
   check(!(await risk.isVisible()), 'no second risk dialog for the same app')
@@ -393,6 +432,20 @@ try {
   check(true, 'reopen replays every update from serial 0')
   check((await counter2.evaluate(() => localStorage.getItem('kept'))) === 'yes', 'storage survives close/reopen')
   check(new URL(counter2.url()).origin === counterOrigin, 'reopen lands on the same origin')
+
+  // 12b. the member list, switched on. Bob's private nickname for Alice stays
+  // private: apps get the name she set herself
+  const { fromId: aliceContact } = await rpc('getMessage', bob, bobApps['Shared Counter'].id)
+  await rpc('changeContactName', bob, aliceContact, 'Private Nickname')
+  check((await rpc('getContact', bob, aliceContact)).displayName === 'Private Nickname', 'Bob gave Alice a nickname')
+  const members = await counter2.evaluate(() => webxdc.getMemberList())
+  await rpc('changeContactName', bob, aliceContact, '')
+  check(
+    members.length === 2 &&
+      members.some(([id, name]) => id === selfAddr && name === 'Bob Reader') &&
+      members.some(([id, name]) => id === aliceAddr && name === 'Alice Sender'),
+    `getMemberList: Bob as his selfAddr, Alice as hers under her own name (${JSON.stringify(members)})`
+  )
   if (CADDY) {
     // production: webxdc origins are same-site with the app host, so cookies
     // work — under the app's own host, and (the known gap) above it

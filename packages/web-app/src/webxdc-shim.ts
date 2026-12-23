@@ -22,6 +22,8 @@ export type ShimConfig = {
   sendUpdateMaxSize: number
   isAppSender: boolean
   isBroadcast: boolean
+  /** Settings > Experimental: without it there is no getMemberList */
+  memberList: boolean
 }
 
 export function webxdcShim(cfg: ShimConfig, w: any = window): void {
@@ -89,6 +91,22 @@ export function webxdcShim(cfg: ShimConfig, w: any = window): void {
       realtime.listener?.(new Uint8Array(d.data))
     }
   })
+  // /__webxdc__/avatar/<userId>.jpg: the service worker asks this page, which
+  // asks the chat app. One at a time, to stay clear of its cap on calls.
+  const container = w.navigator?.serviceWorker
+  let avatars: Promise<void> = Promise.resolve()
+  container?.addEventListener('message', (e: MessageEvent) => {
+    const userId = e.data?.webxdcAvatar
+    const port = e.ports[0]
+    if (typeof userId !== 'string' || !port) return
+    avatars = avatars.then(() =>
+      call('getAvatar', { userId }).then(
+        b64 => port.postMessage(b64),
+        () => port.postMessage(null) // none, or no such member
+      )
+    )
+  })
+  container?.startMessages()
   // a click into this frame never reaches the chat app's document: say so,
   // so it can bring this window to the front
   w.addEventListener('pointerdown', () => post('focus'), true)
@@ -131,6 +149,9 @@ export function webxdcShim(cfg: ShimConfig, w: any = window): void {
       onStatusUpdate()
       return ready
     },
+    // Fork-only, experimental, opt-in (WEBXDC.md): [userId, displayName][] of
+    // the chat members, self included. Absent when off, for feature detection.
+    ...(cfg.memberList ? { getMemberList: () => call('getMemberList') } : {}),
     getAllUpdates() {
       console.error(
         'getAllUpdates is deprecated and will be removed in the future, it also returns an empty array now, so you really should use setUpdateListener instead.'
