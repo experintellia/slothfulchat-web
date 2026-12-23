@@ -134,7 +134,6 @@ jobs:
           packages/web-app/src/emoji-sets.test.ts
           packages/web-app/src/temp-paths.test.ts
           packages/web-app/src/sticker-pack-zip.test.ts
-          packages/web-app/src/sticker-packs.test.ts
           packages/web-app/src/webxdc-origin.test.ts
           packages/web-app/src/webxdc-shim.test.ts
           packages/web-app/serve.test.mjs
@@ -303,6 +302,10 @@ jobs:
       # gate cannot go red because a third-party relay is down.
       - name: Security check — WS→TCP bridge allowlist + bind guards
         run: ALLOWLIST_NET=0 node scripts/test-ws-tcp-proxy-allowlist.mjs
+
+      # imports fflate, so it runs here after install rather than in lint
+      - name: Unit test — zips dropped into a sticker pack
+        run: node --test packages/web-app/src/sticker-packs.test.ts
 
       # packages/calls (docs/calls.md M0): per-subfolder typecheck now that
       # real @types/node / @types/react / react are installed — engine/'s
