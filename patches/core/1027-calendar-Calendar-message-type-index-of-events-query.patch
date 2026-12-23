@@ -101,7 +101,7 @@ rescheduled series takes its older overrides along.
  create mode 100644 src/calendar/calendar_tests.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
-index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa36ce88b7 100644
+index 1dc1060c0b96caa3ade8d919c3c369721d7267a0..5a7d3cdce43a07a0d3aa601d5d87589b60f2fc84 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -319,7 +319,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -182,7 +182,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "tokio-io-timeout",
   "tokio-rustls",
   "tokio-stream",
-@@ -1570,7 +1582,7 @@ dependencies = [
+@@ -1566,7 +1578,7 @@ dependencies = [
   "num-traits",
   "rand 0.9.4",
   "serde_json",
@@ -191,7 +191,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "tokio",
   "yerpc",
  ]
-@@ -2551,7 +2563,7 @@ dependencies = [
+@@ -2547,7 +2559,7 @@ dependencies = [
   "once_cell",
   "rand 0.9.4",
   "ring",
@@ -200,7 +200,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "tinyvec",
   "tokio",
   "tracing",
-@@ -2574,7 +2586,7 @@ dependencies = [
+@@ -2570,7 +2582,7 @@ dependencies = [
   "rand 0.9.4",
   "resolv-conf",
   "smallvec",
@@ -209,7 +209,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "tokio",
   "tracing",
  ]
-@@ -2821,6 +2833,22 @@ dependencies = [
+@@ -2817,6 +2829,22 @@ dependencies = [
   "cc",
  ]
  
@@ -232,7 +232,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
  [[package]]
  name = "icu_collections"
  version = "1.5.0"
-@@ -3059,7 +3087,7 @@ dependencies = [
+@@ -3055,7 +3083,7 @@ dependencies = [
   "js-sys",
   "sealed",
   "smallvec",
@@ -241,7 +241,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "tokio",
   "wasm-bindgen",
   "wasm-bindgen-futures",
-@@ -3176,7 +3204,7 @@ dependencies = [
+@@ -3172,7 +3200,7 @@ dependencies = [
   "strum 0.26.2",
   "stun-rs",
   "surge-ping",
@@ -250,7 +250,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "time",
   "tokio",
   "tokio-stream",
-@@ -3201,7 +3229,7 @@ dependencies = [
+@@ -3197,7 +3225,7 @@ dependencies = [
   "ed25519-dalek",
   "rand_core 0.6.4",
   "serde",
@@ -259,7 +259,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "url",
  ]
  
-@@ -3243,7 +3271,7 @@ dependencies = [
+@@ -3239,7 +3267,7 @@ dependencies = [
   "rand_core 0.6.4",
   "serde",
   "serde-error",
@@ -268,7 +268,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "tokio",
   "tokio-util",
   "tracing",
-@@ -3288,7 +3316,7 @@ dependencies = [
+@@ -3284,7 +3312,7 @@ dependencies = [
   "rustc-hash",
   "rustls",
   "socket2 0.5.9",
@@ -277,7 +277,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "tokio",
   "tracing",
   "web-time",
-@@ -3308,7 +3336,7 @@ dependencies = [
+@@ -3304,7 +3332,7 @@ dependencies = [
   "rustls",
   "rustls-pki-types",
   "slab",
@@ -286,7 +286,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "tinyvec",
   "tracing",
   "web-time",
-@@ -3363,7 +3391,7 @@ dependencies = [
+@@ -3359,7 +3387,7 @@ dependencies = [
   "sha1",
   "strum 0.26.2",
   "stun-rs",
@@ -295,7 +295,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "tokio",
   "tokio-rustls",
   "tokio-util",
-@@ -3375,6 +3403,15 @@ dependencies = [
+@@ -3371,6 +3399,15 @@ dependencies = [
   "z32",
  ]
  
@@ -311,7 +311,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
  [[package]]
  name = "itertools"
  version = "0.13.0"
-@@ -3907,7 +3944,7 @@ dependencies = [
+@@ -3903,7 +3940,7 @@ dependencies = [
   "log",
   "netlink-packet-core",
   "netlink-sys",
@@ -320,7 +320,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
  ]
  
  [[package]]
-@@ -4002,6 +4039,15 @@ dependencies = [
+@@ -3998,6 +4035,15 @@ dependencies = [
   "memchr",
  ]
  
@@ -336,7 +336,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
  [[package]]
  name = "ntapi"
  version = "0.4.1"
-@@ -4396,7 +4442,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -4392,7 +4438,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "8b7cafe60d6cf8e62e1b9b2ea516a089c008945bb5a275416789e7db0bc199dc"
  dependencies = [
   "memchr",
@@ -345,7 +345,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "ucd-trie",
  ]
  
-@@ -4518,6 +4564,24 @@ dependencies = [
+@@ -4514,6 +4560,24 @@ dependencies = [
   "rustc_version",
  ]
  
@@ -370,7 +370,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
  [[package]]
  name = "pin-project"
  version = "1.1.13"
-@@ -4574,7 +4638,7 @@ dependencies = [
+@@ -4570,7 +4634,7 @@ dependencies = [
   "serde",
   "sha1_smol",
   "simple-dns",
@@ -379,7 +379,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "tokio",
   "tracing",
   "url",
-@@ -4972,7 +5036,7 @@ dependencies = [
+@@ -4968,7 +5032,7 @@ dependencies = [
   "rustc-hash",
   "rustls",
   "socket2 0.5.9",
@@ -388,7 +388,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "tokio",
   "tracing",
  ]
-@@ -4992,7 +5056,7 @@ dependencies = [
+@@ -4988,7 +5052,7 @@ dependencies = [
   "rustls",
   "rustls-pki-types",
   "slab",
@@ -397,7 +397,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "tinyvec",
   "tracing",
   "web-time",
-@@ -5202,7 +5266,7 @@ checksum = "dd6f9d3d47bdd2ad6945c5015a226ec6155d0bcdfd8f7cd29f86b71f8de99d2b"
+@@ -5198,7 +5262,7 @@ checksum = "dd6f9d3d47bdd2ad6945c5015a226ec6155d0bcdfd8f7cd29f86b71f8de99d2b"
  dependencies = [
   "getrandom 0.2.16",
   "libredox",
@@ -406,7 +406,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
  ]
  
  [[package]]
-@@ -5352,6 +5416,19 @@ dependencies = [
+@@ -5348,6 +5412,19 @@ dependencies = [
   "digest",
  ]
  
@@ -426,7 +426,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
  [[package]]
  name = "rsa"
  version = "0.9.10"
-@@ -5379,7 +5456,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -5375,7 +5452,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "c51c9ae4df8a7fba42103df5c621fa3c37eccf3a3c650879e90fc48b11cc192c"
  dependencies = [
   "hashbrown 0.16.1",
@@ -435,7 +435,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
  ]
  
  [[package]]
-@@ -5901,7 +5978,7 @@ dependencies = [
+@@ -5897,7 +5974,7 @@ dependencies = [
   "shadowsocks-crypto",
   "socket2 0.5.9",
   "spin 0.10.0",
@@ -444,7 +444,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "tokio",
   "tokio-tfo",
   "trait-variant",
-@@ -5983,6 +6060,12 @@ dependencies = [
+@@ -5979,6 +6056,12 @@ dependencies = [
   "bitflags 2.11.0",
  ]
  
@@ -457,7 +457,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
  [[package]]
  name = "slab"
  version = "0.4.9"
-@@ -6131,7 +6214,7 @@ dependencies = [
+@@ -6127,7 +6210,7 @@ dependencies = [
   "indexed_db_futures",
   "js-sys",
   "rsqlite-vfs",
@@ -466,7 +466,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "tokio",
   "wasm-bindgen",
   "wasm-bindgen-futures",
-@@ -6279,6 +6362,17 @@ dependencies = [
+@@ -6275,6 +6358,17 @@ dependencies = [
   "unicode-ident",
  ]
  
@@ -484,7 +484,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
  [[package]]
  name = "sync_wrapper"
  version = "1.0.0"
-@@ -6416,11 +6510,11 @@ dependencies = [
+@@ -6412,11 +6506,11 @@ dependencies = [
  
  [[package]]
  name = "thiserror"
@@ -499,7 +499,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
  ]
  
  [[package]]
-@@ -6436,13 +6530,13 @@ dependencies = [
+@@ -6432,13 +6526,13 @@ dependencies = [
  
  [[package]]
  name = "thiserror-impl"
@@ -516,7 +516,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
  ]
  
  [[package]]
-@@ -7642,7 +7736,7 @@ dependencies = [
+@@ -7641,7 +7735,7 @@ dependencies = [
   "futures",
   "log",
   "serde",
@@ -526,7 +526,7 @@ index b840b9472df635f07906955cfcd2fedbe7199461..10bb08ec93b3efd07b3e207e4ec298aa
   "windows-core 0.59.0",
  ]
 diff --git a/Cargo.toml b/Cargo.toml
-index 4106fde890d6d1e0153972420813c11e1d45ad66..37f1e9c47201e229964441ab9e0d515fbd23b735 100644
+index 20aef82065854343a0808a3fb353b38e676bcad1..807d99a69ad88b22bd9fe6844b09f1f13f4d25ee 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -51,6 +51,8 @@ blake3 = "1.8.2"
