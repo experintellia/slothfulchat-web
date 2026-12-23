@@ -55,14 +55,26 @@
   "sticker_packs_new": {
     "message": "New Pack"
   },
+  "sticker_packs_new_ellipsis": {
+    "message": "New Pack…"
+  },
+  "sticker_packs_get_started": {
+    "message": "Get stickers"
+  },
+  "sticker_packs_tip": {
+    "message": "Tip: drag stickers to reorder them or move them to another pack. Right-click or long-press a sticker for more."
+  },
   "sticker_packs_no_packs": {
-    "message": "No packs yet. Create one, import a .zip, or add a pack someone sent you in a chat."
+    "message": "No packs yet. Create one, add a .zip, or add a pack someone sent you in a chat."
   },
   "sticker_packs_name": {
     "message": "Pack name"
   },
   "sticker_packs_rename": {
     "message": "Rename Pack"
+  },
+  "sticker_packs_rename_ellipsis": {
+    "message": "Rename Pack…"
   },
   "sticker_packs_delete_ask": {
     "one": "Delete the sticker pack \"%1$s\" with its %2$s sticker?",
@@ -89,20 +101,23 @@
   "sticker_packs_reorder": {
     "message": "Drag to reorder"
   },
+  "sticker_packs_reorder_menu": {
+    "message": "Reorder"
+  },
   "sticker_packs_export": {
     "message": "Export as .zip"
   },
   "sticker_packs_add_images": {
-    "message": "Add Images"
+    "message": "Add Images…"
   },
   "sticker_packs_empty": {
-    "message": "No stickers yet. Drag stickers here or add images."
+    "message": "No stickers yet. Drag stickers or images here."
   },
   "sticker_packs_move_to": {
-    "message": "Move to"
+    "message": "Move to Pack"
   },
   "sticker_packs_copy_to": {
-    "message": "Copy to"
+    "message": "Copy to Pack"
   },
   "sticker_packs_drop_add": {
     "message": "Add to %1$s"
@@ -118,6 +133,9 @@
   },
   "sticker_packs_edit_emojis": {
     "message": "Edit Emojis…"
+  },
+  "sticker_packs_edit_emojis_title": {
+    "message": "Edit Emojis"
   },
   "sticker_packs_emojis_hint": {
     "message": "Type one of these emojis alone in a chat to get this sticker suggested (Settings → Experimental). Applies to this sticker in every pack."
@@ -137,8 +155,11 @@
   "sticker_packs_suggestions_hint": {
     "message": "Press ↑ to pick a sticker, Enter to send it"
   },
+  "sticker_picker_remove_recent": {
+    "message": "Remove from Recents"
+  },
   "sticker_packs_recent": {
-    "message": "Recently Seen"
+    "message": "From Your Chats"
   },
   "sticker_packs_recent_hint": {
     "message": "Stickers from your chats that are not in a pack yet. Select one or drag it onto a pack."
@@ -147,7 +168,7 @@
     "message": "From Your Other Profiles"
   },
   "sticker_packs_import": {
-    "message": "Import"
+    "message": "Add"
   },
   "sticker_packs_add_pack": {
     "message": "Add Sticker Pack"
@@ -156,10 +177,10 @@
     "message": "View Pack"
   },
   "sticker_packs_added": {
-    "message": "Added"
+    "message": "Added ✓"
   },
-  "sticker_packs_added_manage": {
-    "message": "Added ✓ · Manage"
+  "sticker_packs_manage_short": {
+    "message": "Manage"
   },
   "sticker_packs_added_to": {
     "message": "Added to %1$s"

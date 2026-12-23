@@ -6,7 +6,7 @@
 // sticker. Alice sees a pack card for the first zip only, looks through the
 // whole pack (big preview on hover / Enter), adds it from there, finds
 // it in the picker, and in Manage Stickers makes a pack, drags a sticker into
-// it, saves the sticker Bob sent from "Recently Seen", imports the pack of her
+// it, saves the sticker Bob sent from "From Your Chats", adds the pack of her
 // other profile, and exports a pack as a zip that is a pack again. The backup
 // export confirmation mentions the packs. Shots go to .cache/sticker-shots/.
 //
@@ -194,16 +194,27 @@ try {
   await page.getByRole('tab', { name: 'Sticker', exact: true }).click()
   await page.getByRole('button', { name: 'Find Sticker Packs' }).waitFor()
   await shot('02-empty-sticker-tab')
+  // No packs yet: Manage Stickers explains where stickers come from.
+  await page.getByRole('button', { name: 'Manage Stickers' }).click()
+  const getStarted = page.getByTestId('sticker-packs-get-started')
+  await getStarted.getByText('Get stickers').waitFor({ timeout: 30_000 })
+  expect(
+    (await getStarted.getByRole('button', { name: 'New Pack…' }).count()) === 1 &&
+      (await page.getByTestId('manage-stickers-dialog').getByText(/^Tip:/).count()) === 0,
+    'with no packs, Manage Stickers shows a getting-started block and no tip'
+  )
+  await shot('02b-manage-get-started')
   await page.keyboard.press('Escape')
+  await page.getByTestId('manage-stickers-dialog').waitFor({ state: 'detached' })
 
   // Add the pack: the card's preview opens the inspector, its button adds.
   await card.getByRole('button', { name: 'View Pack' }).click()
   await inspector.getByRole('button', { name: '🐵', exact: true }).waitFor({ timeout: 30_000 })
   await inspector.getByRole('button', { name: 'Add Sticker Pack' }).click()
   await inspector.waitFor({ state: 'detached', timeout: 30_000 })
-  await card.getByRole('button', { name: 'Added ✓ · Manage' }).waitFor({ timeout: 30_000 })
+  await card.getByRole('button', { name: 'Manage', exact: true }).waitFor({ timeout: 30_000 })
   await page.locator('.user-feedback', { hasText: 'Find it in the sticker tab' }).waitFor()
-  expect(true, 'the toast says where the added pack is, the card offers Manage')
+  expect((await card.textContent()).includes('Added ✓'), 'the toast says where the added pack is, the card says Added ✓ and offers Manage')
   const packs = async () => rpc('getStickerPacks', aliceId)
   expect(
     (await packs()).some(p => p.name === 'Cute Animals' && p.stickers.length === 8),
@@ -226,9 +237,30 @@ try {
   // Manage Stickers.
   await page.getByRole('button', { name: 'Manage Stickers' }).click()
   const dialog = page.getByTestId('manage-stickers-dialog')
-  await dialog.getByText('Recently Seen').waitFor({ timeout: 30_000 })
-  await dialog.getByText('Office Life').waitFor()
+  await dialog.getByText('From Your Chats', { exact: true }).waitFor({ timeout: 30_000 })
   await shot('05-manage-dialog')
+  // With packs, the sources start collapsed and a one-time tip shows.
+  const sourceToggle = name => dialog.getByRole('button', { name, exact: true })
+  expect(
+    (await sourceToggle('From Your Chats').getAttribute('aria-expanded')) === 'false' &&
+      (await sourceToggle('From Your Other Profiles').getAttribute('aria-expanded')) === 'false',
+    'once there are packs, "From Your Chats" and "From Your Other Profiles" start collapsed'
+  )
+  const tip = dialog.getByText(/^Tip:/)
+  await tip.waitFor()
+  await dialog.getByRole('note').getByRole('button', { name: 'Close' }).click()
+  await tip.waitFor({ state: 'detached' })
+  expect(true, 'the gesture tip shows once and can be closed')
+  await sourceToggle('From Your Chats').click()
+  await sourceToggle('From Your Other Profiles').click()
+  await dialog.getByText('Office Life').waitFor()
+
+  // Find Sticker Packs is in the toolbar too, opening the bot list on top.
+  await dialog.getByRole('button', { name: 'Find Sticker Packs' }).click()
+  await page.getByTestId('public-bots-dialog').waitFor()
+  await page.keyboard.press('Escape')
+  await page.getByTestId('public-bots-dialog').waitFor({ state: 'detached' })
+  expect(await dialog.isVisible(), 'Manage Stickers offers Find Sticker Packs, which returns to it')
 
   await dialog.getByRole('button', { name: 'New Pack' }).click()
   await page.locator('#sticker-pack-name').fill('Favorites')
@@ -246,8 +278,8 @@ try {
     'dragging moved the sticker out of Cute Animals'
   )
 
-  // Save Bob's single sticker from "Recently Seen".
-  const recent = dialog.locator('section', { hasText: 'Recently Seen' })
+  // Save Bob's single sticker from "From Your Chats".
+  const recent = dialog.locator('section', { hasText: 'From Your Chats' })
   await recent.locator('button[draggable]').first().click()
   await page.getByRole('menuitem', { name: 'Add to Pack' }).click()
   await page.getByRole('menuitem', { name: 'Favorites' }).click()
@@ -256,11 +288,11 @@ try {
     'the recent sticker in Favorites'
   )
   expect(true, 'a recently seen sticker was added to a pack')
-  await dialog.getByText('Recently Seen').waitFor({ state: 'detached' })
-  expect(true, 'the saved sticker left "Recently Seen"')
+  await dialog.getByText('From Your Chats', { exact: true }).waitFor({ state: 'detached' })
+  expect(true, 'the saved sticker left "From Your Chats"')
 
-  // Import the other profile's pack.
-  await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+  // Add the other profile's pack.
+  await dialog.getByRole('button', { name: 'Add', exact: true }).click()
   await until(
     async () => (await packs()).find(p => p.name === 'Office Life')?.stickers.length === 4,
     'Office Life imported'
@@ -368,9 +400,10 @@ try {
     expect(true, 'a file drag labels the pack and the new-pack zone, leaving clears both')
 
     // A zip dropped on a pack goes into it; on empty space it is a new pack.
+    const webps = {} // the same bytes for the same emoji, so a re-drop is a duplicate
     const zipB64 = async (folder, emojis) => {
       const files = {}
-      for (const [i, e] of emojis.entries()) files[`${folder}/${i + 1}+${e}.webp`] = Buffer.from(await stickerWebp(e), 'base64')
+      for (const [i, e] of emojis.entries()) files[`${folder}/${i + 1}+${e}.webp`] = Buffer.from((webps[e] ??= await stickerWebp(e)), 'base64')
       return b64(zipSync(files))
     }
     const packCount = (await packs()).length
@@ -378,6 +411,19 @@ try {
     await until(async () => (await count('Office Life')) === officeCount + 1, 'the zip stickers in Office Life')
     expect((await packs()).length === packCount, 'a zip dropped on a pack adds its stickers into that pack')
     await dialog.getByRole('status').waitFor({ state: 'detached' })
+
+    // The same zip again, plus one: only the new sticker is added (and
+    // reported), an emoji edited meanwhile stays.
+    const rain = (await packs()).find(p => p.name === 'Office Life').stickers.find(s => s.emojis.includes('🌧️'))
+    await rpc('setStickerEmojis', aliceId, rain.id, ['🌂'])
+    await dispatch(office, 'drop', await zipB64('Rainy', ['🌧️', '☔', '❄️']), 'rainy.zip')
+    await page.locator('.user-feedback', { hasText: 'Added 1 sticker to "Office Life"' }).waitFor({ timeout: 30_000 })
+    await dialog.getByRole('status').waitFor({ state: 'detached' })
+    expect((await count('Office Life')) === officeCount + 2, 'a zip dropped again on its pack adds only the sticker it lacked')
+    expect(
+      (await packs()).find(p => p.name === 'Office Life').stickers.find(s => s.id === rain.id).emojis.join('') === '🌂',
+      "re-adding a zip keeps a sticker's hand-edited emojis"
+    )
     const othersSection = dialog.locator('section', { hasText: 'From Your Other Profiles' })
     await dispatch(othersSection, 'drop', await zipB64('Weather', ['🌈']), 'weather.zip')
     await until(async () => (await count('Weather')) === 1, 'the zip dropped on empty space as a new pack')
@@ -390,13 +436,24 @@ try {
     // Reorder packs: the ⋯ menu, then dragging a pack by its handle.
     const order0 = await packIds()
     await office.getByRole('button', { name: 'More options' }).click()
+    await page.getByRole('menuitem', { name: 'Add Images…' }).waitFor()
+    expect(true, "Add Images… is in the pack's ⋯ menu")
     await page.getByRole('menuitem', { name: 'Move Up' }).click()
     const i = order0.indexOf('Office Life')
     await until(async () => (await packIds()).indexOf('Office Life') === i - 1, 'Office Life moved up')
     expect(true, '"Move Up" moves a pack up')
-    await named('Favorites').getByRole('img', { name: 'Drag to reorder' }).dragTo(animalsPack, {
-      targetPosition: { x: 40, y: 4 },
-    })
+    // A pack drag hides every sticker grid, so the target moves once the
+    // drag starts: start it, then aim where the pack is now (as a hand would).
+    const handle = named('Favorites').getByRole('img', { name: 'Drag to reorder' })
+    await handle.scrollIntoViewIfNeeded()
+    const hb = await handle.boundingBox()
+    await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2 - 10, { steps: 3 })
+    await page.waitForTimeout(300)
+    const tb = await animalsPack.boundingBox()
+    await page.mouse.move(tb.x + 40, tb.y + 4, { steps: 8 })
+    await page.mouse.up()
     await until(async () => {
       const order = await packIds()
       return order.indexOf('Favorites') === order.indexOf('Cute Animals') - 1
@@ -414,6 +471,13 @@ try {
     await until(async () => (await animalIds())[0] === last, 'the last sticker dragged to the front')
     expect((await animalIds()).length === 6, 'dragging within a pack reorders its stickers')
     await animalsPack.locator(`[data-sticker-id="${third}"]`).click()
+    await page.getByRole('menuitem', { name: 'Delete' }).waitFor()
+    const menuNames = await page.getByRole('menuitem').evaluateAll(els => els.map(e => e.textContent.trim()))
+    expect(
+      JSON.stringify(menuNames) === JSON.stringify(['Edit Emojis…', 'Move to Pack', 'Copy to Pack', 'Reorder', 'Delete']),
+      `the sticker menu reads Edit Emojis…, Move to Pack, Copy to Pack, Reorder, Delete (${menuNames})`
+    )
+    await page.getByRole('menuitem', { name: 'Reorder' }).click()
     await page.getByRole('menuitem', { name: 'Move to Start' }).click()
     await until(async () => (await animalIds())[0] === third, 'Move to Start')
     expect(true, '"Move to Start" moves a sticker to the front')
@@ -426,9 +490,14 @@ try {
     expect((await animalIds()).length === 6, 'a sticker dropped on its own pack is not duplicated')
 
     // Collapse a pack; remembered.
-    const toggle = animalsPack.getByRole('button', { name: 'Cute Animals', exact: true })
+    const toggle = animalsPack.getByRole('button', { name: /^Cute Animals/ })
+    expect((await toggle.textContent()).includes('6 stickers'), 'the pack header counts the stickers under the name')
     await toggle.click()
     expect((await toggle.getAttribute('aria-expanded')) === 'false', 'a pack header collapses the pack')
+    expect(
+      (await animalsPack.locator('[data-sticker-id]').count()) === 0,
+      "a collapsed pack's stickers are gone (not just clipped), out of the tab order"
+    )
     expect(
       await page.evaluate(() => (localStorage.getItem('slothful-sticker-packs-collapsed') ?? '').includes(':')),
       'collapsed packs are remembered'
@@ -464,9 +533,23 @@ try {
     await page.keyboard.press('Escape')
     await page.keyboard.press('Escape')
     await inspector.waitFor({ state: 'detached' })
-    await card.getByRole('button', { name: 'Added ✓ · Manage' }).click()
+    // a short window, so the list must scroll to reach the pack
+    await page.setViewportSize({ width: 1100, height: 420 })
+    await card.scrollIntoViewIfNeeded()
+    await card.getByRole('button', { name: 'Manage', exact: true }).click()
     await dialog.waitFor()
-    expect(true, "the card's Added button opens Manage Stickers")
+    await until(
+      () =>
+        animalsPack.evaluate(el => {
+          const main = el.closest('main')
+          const r = el.getBoundingClientRect()
+          const m = main.getBoundingClientRect()
+          return main.scrollTop > 0 && r.top >= m.top - 1 && r.top < m.bottom - 40
+        }),
+      'Manage Stickers scrolled to Cute Animals'
+    )
+    expect(true, "the card's Manage button opens Manage Stickers scrolled to that pack")
+    await page.setViewportSize({ width: 1100, height: 800 })
   }
 
   // Export a pack: the zip is a pack again.
@@ -637,6 +720,28 @@ try {
   )
   expect(true, 'a sticker sent from the picker leads "Recently Used"')
   await shot('11-picker-recent')
+  // A recent sticker is a shortcut: its menu drops it from the row only.
+  const stickerCount = async () => (await packs()).reduce((n, p) => n + p.stickers.length, 0)
+  const countBeforeUnrecent = await stickerCount()
+  await firstSection.locator('button.sticker').first().click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Remove from Recents' }).waitFor()
+  expect(
+    (await page.getByRole('menuitem', { name: 'Delete', exact: true }).count()) === 0,
+    'a "Recently Used" sticker offers "Remove from Recents", not "Delete"'
+  )
+  await page.getByRole('menuitem', { name: 'Remove from Recents' }).click()
+  const recentSection = page.locator('.sticker-picker .sticker-pack', {
+    has: page.locator('.title', { hasText: 'Recently Used' }),
+  })
+  await until(
+    async () => (await recentSection.locator(`img[src="${officeSrc}"]`).count()) === 0,
+    'the sticker gone from Recently Used'
+  )
+  expect(
+    (await stickerCount()) === countBeforeUnrecent &&
+      (await officeFirst.locator('img').getAttribute('src')) === officeSrc,
+    '"Remove from Recents" leaves the sticker in its pack'
+  )
   await page.keyboard.press('Escape')
   await page.locator('.message img.sticker').last().click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Add to Sticker Collection' }).click()

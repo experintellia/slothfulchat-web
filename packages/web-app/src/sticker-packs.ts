@@ -13,7 +13,7 @@ import {
   stickerMagicMatches,
   stickerMime,
   type PackListing,
-} from './sticker-pack-zip'
+} from './sticker-pack-zip.ts'
 
 type Rpc = {
   getStickerPacks(accountId: number): Promise<
@@ -147,7 +147,17 @@ export function initStickerPacks(rpc: () => Rpc, fs: Fs): void {
     const pack = requirePack(data, zipName)
     const packId = opts.intoPackId ?? (await rpc().createStickerPack(accountId, pack.name))
     const total = pack.entries.length
+    // The core dedupes a pack's stickers (INSERT OR IGNORE, the existing id
+    // comes back), so a zip dropped onto a pack must neither count what was
+    // already there as added nor overwrite emojis the user edited since.
+    // id -> whether it has emojis
+    const known = new Map<number, boolean>()
+    if (opts.intoPackId != null) {
+      const into = (await rpc().getStickerPacks(accountId)).find(p => p.id === opts.intoPackId)
+      for (const s of into?.stickers ?? []) known.set(s.id, s.emojis.length > 0)
+    }
     let added = 0
+    let valid = 0
     opts.onProgress?.(0, total)
     for (let i = 0; i < total; i += IMPORT_BATCH) {
       const files = unzipSome(data, pack.entries.slice(i, i + IMPORT_BATCH))
@@ -157,9 +167,13 @@ export function initStickerPacks(rpc: () => Rpc, fs: Fs): void {
         try {
           // the core checks type and content again; a bad file is skipped
           const id = await rpc().addStickerFromFile(accountId, packId, tmp, base)
-          added++
+          valid++
+          if (!known.has(id)) added++
           const emojis = emojisFromFileName(base)
-          if (emojis.length) await rpc().setStickerEmojis(accountId, id, emojis)
+          if (emojis.length && !known.get(id)) {
+            await rpc().setStickerEmojis(accountId, id, emojis)
+          }
+          known.set(id, known.get(id) || emojis.length > 0)
         } catch {
           /* skipped */
         } finally {
@@ -169,12 +183,12 @@ export function initStickerPacks(rpc: () => Rpc, fs: Fs): void {
       opts.onProgress?.(Math.min(i + IMPORT_BATCH, total), total)
       await yieldToUi()
     }
-    if (!added) {
+    if (!valid) {
       // an existing pack stays, only one made for this zip goes
       if (opts.intoPackId == null) await rpc().deleteStickerPack(accountId, packId)
       throw new Error('not a sticker pack: none of its files are valid stickers')
     }
-    return { packId, name: pack.name, added, skipped: pack.entries.length - added }
+    return { packId, name: pack.name, added, skipped: total - valid }
   }
 
   /** Every sticker of the zip, for looking before adding. Give the result back

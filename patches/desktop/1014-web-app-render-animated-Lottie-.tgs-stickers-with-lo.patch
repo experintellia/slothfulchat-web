@@ -20,11 +20,11 @@ view and plays only while visible (IntersectionObserver), so a sticker
 picker or chat full of animated stickers doesn't run them all at once.
 ---
  packages/frontend/package.json                |   1 +
- .../components/attachment/LottieSticker.tsx   | 200 ++++++++++++++++++
+ .../components/attachment/LottieSticker.tsx   | 202 ++++++++++++++++++
  .../attachment/messageAttachment.tsx          |  43 ++++
  packages/frontend/src/types.d.ts              |   8 +
  pnpm-lock.yaml                                |   8 +
- 5 files changed, 260 insertions(+)
+ 5 files changed, 262 insertions(+)
  create mode 100644 packages/frontend/src/components/attachment/LottieSticker.tsx
 
 diff --git a/packages/frontend/package.json b/packages/frontend/package.json
@@ -41,10 +41,10 @@ index 69f2d3505707b112efe648d6c809adafc0709c92..b43f0ff5989c90660b50aaa9dd81cabe
      "path-browserify": "^1.0.1",
 diff --git a/packages/frontend/src/components/attachment/LottieSticker.tsx b/packages/frontend/src/components/attachment/LottieSticker.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..dc76d226a82148a831115d804ab41c63ee5ac9a4
+index 0000000000000000000000000000000000000000..1be3fd3ba42eac33d977ccbf6a25fe76390985fd
 --- /dev/null
 +++ b/packages/frontend/src/components/attachment/LottieSticker.tsx
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,202 @@
 +import React, { useEffect, useRef, useState } from 'react'
 +import classNames from 'classnames'
 +// The "light" player has no expression evaluator, so it does not call eval() —
@@ -96,7 +96,9 @@ index 0000000000000000000000000000000000000000..dc76d226a82148a831115d804ab41c63
 +  useEffect(() => {
 +    const el = containerRef.current
 +    if (!el || noObserver) return
-+    const observer = new IntersectionObserver(([entry]) => {
++    const observer = new IntersectionObserver(entries => {
++      // batched entries are oldest first: the last one is the current state
++      const entry = entries[entries.length - 1]
 +      inView.current = entry.isIntersecting
 +      if (entry.isIntersecting) setSeen(true)
 +      const animation = animationRef.current

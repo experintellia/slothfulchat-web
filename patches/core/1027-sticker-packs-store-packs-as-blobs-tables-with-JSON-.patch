@@ -48,9 +48,9 @@ upstream's storage instead of keeping both.
  src/sql.rs                                 |  22 +
  src/sql/migrations.rs                      |  28 +
  src/sql/sql_tests.rs                       |  38 ++
- src/sticker_packs.rs                       | 601 +++++++++++++++++++++
- src/sticker_packs/sticker_packs_tests.rs   | 304 +++++++++++
- 8 files changed, 1199 insertions(+), 71 deletions(-)
+ src/sticker_packs.rs                       | 608 +++++++++++++++++++++
+ src/sticker_packs/sticker_packs_tests.rs   | 310 +++++++++++
+ 8 files changed, 1212 insertions(+), 71 deletions(-)
  create mode 100644 src/sticker_packs.rs
  create mode 100644 src/sticker_packs/sticker_packs_tests.rs
 
@@ -520,10 +520,10 @@ index 4914dd653e9131e2245bc7f45e9f5e3ed86a2f42..b66492f3b454539b6738d014f15008a8
 +}
 diff --git a/src/sticker_packs.rs b/src/sticker_packs.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..325314ea8d2fd3323b066471bc4ff47afba6ddc3
+index 0000000000000000000000000000000000000000..65c6d6e502057912f1273ad0bde4efd432b16260
 --- /dev/null
 +++ b/src/sticker_packs.rs
-@@ -0,0 +1,601 @@
+@@ -0,0 +1,608 @@
 +//! # Sticker packs (slothfulchat fork)
 +//!
 +//! Upstream keeps saved stickers as plain files in `<account>/stickers/<pack>/`,
@@ -1086,7 +1086,14 @@ index 0000000000000000000000000000000000000000..325314ea8d2fd3323b066471bc4ff47a
 +        return Ok(()); // nothing to migrate
 +    };
 +    let mut kept = false;
++    // Packs are created in this order, which is now their user order: sort by
++    // name, as upstream's folder listing showed them, not in read_dir order.
++    let mut entries = Vec::new();
 +    while let Some(entry) = packs.next_entry().await? {
++        entries.push(entry);
++    }
++    entries.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
++    for entry in entries {
 +        if !entry.file_type().await?.is_dir() {
 +            continue;
 +        }
@@ -1127,10 +1134,10 @@ index 0000000000000000000000000000000000000000..325314ea8d2fd3323b066471bc4ff47a
 +mod sticker_packs_tests;
 diff --git a/src/sticker_packs/sticker_packs_tests.rs b/src/sticker_packs/sticker_packs_tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9250e56aaa50dabd1ac979b1d97119d57b084c12
+index 0000000000000000000000000000000000000000..a5db50b1f1a2c518bc5f6706d978d774b2c0756c
 --- /dev/null
 +++ b/src/sticker_packs/sticker_packs_tests.rs
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,310 @@
 +use super::*;
 +use crate::test_utils::TestContext;
 +
@@ -1276,11 +1283,17 @@ index 0000000000000000000000000000000000000000..9250e56aaa50dabd1ac979b1d97119d5
 +    tokio::fs::create_dir_all(folder.join("Saved")).await?;
 +    tokio::fs::write(folder.join("Saved/1.gif"), GIF).await?;
 +    tokio::fs::write(folder.join("Saved/notes.txt"), b"x").await?;
++    for name in ["zoo", "Animals", "memes"] {
++        tokio::fs::create_dir_all(folder.join(name)).await?;
++        tokio::fs::write(folder.join(name).join("1.gif"), GIF).await?;
++    }
 +
 +    let packs = get_packs(&t).await?;
-+    assert_eq!(packs.len(), 1);
-+    assert_eq!(packs[0].name, "Saved");
-+    assert_eq!(packs[0].stickers.len(), 1);
++    let names: Vec<_> = packs.iter().map(|p| p.name.as_str()).collect();
++    // migrated packs get their user order alphabetically, not in read_dir order
++    assert_eq!(names, ["Animals", "memes", "Saved", "zoo"]);
++    let saved = packs.iter().find(|p| p.name == "Saved").unwrap();
++    assert_eq!(saved.stickers.len(), 1);
 +    assert!(!folder.exists(), "old sticker folder left behind");
 +    Ok(())
 +}
