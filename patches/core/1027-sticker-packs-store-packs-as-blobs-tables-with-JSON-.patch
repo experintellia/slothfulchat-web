@@ -34,24 +34,28 @@ blob, and packs travel with the database.
   by image so moves, copies and other profiles' copies keep them; filled
   into Sticker.emojis by one extra query; set_sticker_emojis replaces the
   set (trimmed, deduped, at most 16 of at most 32 bytes).
+- User order: position columns on both tables (added with an idempotent
+  ALTER where a preview build already created the tables), new packs and
+  stickers go last, get_sticker_packs returns that order, and
+  reorder_sticker_packs / reorder_stickers set it.
 
 FORK-ONLY: if upstream implements sticker packs, migrate these tables to
 upstream's storage instead of keeping both.
 ---
- deltachat-jsonrpc/src/api.rs               | 211 ++++++---
+ deltachat-jsonrpc/src/api.rs               | 235 +++++---
  deltachat-jsonrpc/src/api/types/message.rs |  41 ++
  src/lib.rs                                 |   1 +
  src/sql.rs                                 |  22 +
- src/sql/migrations.rs                      |  25 +
+ src/sql/migrations.rs                      |  28 +
  src/sql/sql_tests.rs                       |  38 ++
- src/sticker_packs.rs                       | 520 +++++++++++++++++++++
- src/sticker_packs/sticker_packs_tests.rs   | 225 +++++++++
- 8 files changed, 1012 insertions(+), 71 deletions(-)
+ src/sticker_packs.rs                       | 601 +++++++++++++++++++++
+ src/sticker_packs/sticker_packs_tests.rs   | 304 +++++++++++
+ 8 files changed, 1199 insertions(+), 71 deletions(-)
  create mode 100644 src/sticker_packs.rs
  create mode 100644 src/sticker_packs/sticker_packs_tests.rs
 
 diff --git a/deltachat-jsonrpc/src/api.rs b/deltachat-jsonrpc/src/api.rs
-index fe585cf2f1bacfd85b674c051089fd13317f6543..4d46cd0d1bf392fa14ad0ac041d1a51b2a428ba9 100644
+index fe585cf2f1bacfd85b674c051089fd13317f6543..9c82304378a099cc1163d01bf26640c16871811d 100644
 --- a/deltachat-jsonrpc/src/api.rs
 +++ b/deltachat-jsonrpc/src/api.rs
 @@ -34,13 +34,13 @@
@@ -90,7 +94,7 @@ index fe585cf2f1bacfd85b674c051089fd13317f6543..4d46cd0d1bf392fa14ad0ac041d1a51b
      async fn misc_save_sticker(
          &self,
          account_id: u32,
-@@ -2624,84 +2629,148 @@ async fn misc_save_sticker(
+@@ -2624,84 +2629,172 @@ async fn misc_save_sticker(
          collection: String,
      ) -> Result<()> {
          let ctx = self.get_context(account_id).await?;
@@ -191,7 +195,8 @@ index fe585cf2f1bacfd85b674c051089fd13317f6543..4d46cd0d1bf392fa14ad0ac041d1a51b
 +    // ---------------------------------------------
  
 -        Ok(result)
-+    /// All sticker packs of the account, sorted by name. Stickers are blobs, so
++    /// All sticker packs of the account, in the user's order (see
++    /// `reorder_sticker_packs`). Stickers are blobs, so
 +    /// packs are part of backups. Packs saved by older versions in the
 +    /// account's `stickers/` folder are moved in on the first call.
 +    async fn get_sticker_packs(&self, account_id: u32) -> Result<Vec<StickerPackObject>> {
@@ -220,6 +225,29 @@ index fe585cf2f1bacfd85b674c051089fd13317f6543..4d46cd0d1bf392fa14ad0ac041d1a51b
 +    async fn delete_sticker_pack(&self, account_id: u32, pack_id: u32) -> Result<()> {
 +        let ctx = self.get_context(account_id).await?;
 +        sticker_packs::delete_pack(&ctx, pack_id).await
++    }
++
++    /// Sets the order of sticker packs, as `get_sticker_packs` returns them:
++    /// the listed packs come first, in the given order; packs not listed keep
++    /// their relative order after them. Unknown ids are ignored. New packs are
++    /// always added at the end.
++    async fn reorder_sticker_packs(&self, account_id: u32, pack_ids: Vec<u32>) -> Result<()> {
++        let ctx = self.get_context(account_id).await?;
++        sticker_packs::reorder_packs(&ctx, &pack_ids).await
++    }
++
++    /// Sets the order of the stickers in pack `pack_id`: the listed stickers
++    /// come first, in the given order; the others keep their relative order
++    /// after them. Ids of stickers not in that pack are ignored. Added, moved
++    /// and copied stickers always go to the end of their pack.
++    async fn reorder_stickers(
++        &self,
++        account_id: u32,
++        pack_id: u32,
++        sticker_ids: Vec<u32>,
++    ) -> Result<()> {
++        let ctx = self.get_context(account_id).await?;
++        sticker_packs::reorder_stickers(&ctx, pack_id, &sticker_ids).await
 +    }
 +
 +    /// Adds the file at `path` to a pack and returns the sticker's id. `name`
@@ -309,7 +337,7 @@ index fe585cf2f1bacfd85b674c051089fd13317f6543..4d46cd0d1bf392fa14ad0ac041d1a51b
  
      /// Returns the messageid of the sent message
 diff --git a/deltachat-jsonrpc/src/api/types/message.rs b/deltachat-jsonrpc/src/api/types/message.rs
-index 9fe1ef9db885d59c81394a575dd2b4140060a949..ee1dc44136ca7b639ec8d21ef5dbedc3b266ac77 100644
+index 9fe1ef9db885d59c81394a575dd2b4140060a949..15cfbd3a5848c5ae9c6c370eb8d3270678b39f4f 100644
 --- a/deltachat-jsonrpc/src/api/types/message.rs
 +++ b/deltachat-jsonrpc/src/api/types/message.rs
 @@ -704,6 +704,47 @@ pub struct ReplyThreadEntry {
@@ -335,7 +363,7 @@ index 9fe1ef9db885d59c81394a575dd2b4140060a949..ee1dc44136ca7b639ec8d21ef5dbedc3
 +    pub id: u32,
 +    /// Unique among the account's packs.
 +    pub name: String,
-+    /// Oldest first.
++    /// In the user's order (see `reorder_stickers`); new ones last.
 +    pub stickers: Vec<StickerObject>,
 +}
 +
@@ -406,10 +434,10 @@ index 6ffa5f1a9dabdb9cb8972c0fe3ef26fd272064d7..a75d5a52f11ddf70f6557b76ed77dece
      // (see `download::StagingFile`); interrupted downloads resume from them.
      context
 diff --git a/src/sql/migrations.rs b/src/sql/migrations.rs
-index e4ff13b3947bac6dbe7a0cd9ad9030ce97122c19..ab0e040c67412b09a8d3bd0caef026f60b56865d 100644
+index e4ff13b3947bac6dbe7a0cd9ad9030ce97122c19..0fbd8c81b58434ec89abd10aa88c8a364afba96f 100644
 --- a/src/sql/migrations.rs
 +++ b/src/sql/migrations.rs
-@@ -2468,6 +2468,31 @@ pub async fn run(context: &Context, sql: &Sql) -> Result<bool> {
+@@ -2468,6 +2468,34 @@ pub async fn run(context: &Context, sql: &Sql) -> Result<bool> {
      )
      .await?;
  
@@ -434,6 +462,9 @@ index e4ff13b3947bac6dbe7a0cd9ad9030ce97122c19..ab0e040c67412b09a8d3bd0caef026f6
 +            PRIMARY KEY(blobname, emoji)
 +        );",
 +        )?;
++        // slothfulchat: `position` came after the tables had shipped in PR
++        // previews, so `CREATE TABLE IF NOT EXISTS` can't add it there.
++        crate::sticker_packs::add_position_columns(conn)?;
 +        Ok(())
 +    })
 +    .await?;
@@ -489,10 +520,10 @@ index 4914dd653e9131e2245bc7f45e9f5e3ed86a2f42..b66492f3b454539b6738d014f15008a8
 +}
 diff --git a/src/sticker_packs.rs b/src/sticker_packs.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..456c09c42d6276611e62f28de76ab36f6eff4a3f
+index 0000000000000000000000000000000000000000..325314ea8d2fd3323b066471bc4ff47afba6ddc3
 --- /dev/null
 +++ b/src/sticker_packs.rs
-@@ -0,0 +1,520 @@
+@@ -0,0 +1,601 @@
 +//! # Sticker packs (slothfulchat fork)
 +//!
 +//! Upstream keeps saved stickers as plain files in `<account>/stickers/<pack>/`,
@@ -544,14 +575,14 @@ index 0000000000000000000000000000000000000000..456c09c42d6276611e62f28de76ab36f
 +    pub emojis: Vec<String>,
 +}
 +
-+/// A sticker pack with its stickers, in the order they were added.
++/// A sticker pack with its stickers, in the user's order.
 +#[derive(Debug, Clone, PartialEq, Eq)]
 +pub struct StickerPack {
 +    /// Row id.
 +    pub id: u32,
 +    /// Unique name, shown as the pack's title.
 +    pub name: String,
-+    /// The stickers, oldest first.
++    /// The stickers in the user's order; new ones go last.
 +    pub stickers: Vec<Sticker>,
 +}
 +
@@ -574,8 +605,8 @@ index 0000000000000000000000000000000000000000..456c09c42d6276611e62f28de76ab36f
 +    }
 +}
 +
-+/// Lists all packs, sorted by name. Packs from the old `stickers/` folder are
-+/// moved in on first use.
++/// Lists all packs in the user's order (new packs last; packs never reordered
++/// sort by name). Packs from the old `stickers/` folder are moved in on first use.
 +pub async fn get_packs(context: &Context) -> Result<Vec<StickerPack>> {
 +    migrate_sticker_folder(context).await?;
 +    let rows: Vec<(u32, String, Option<u32>, Option<String>)> = context
@@ -584,7 +615,7 @@ index 0000000000000000000000000000000000000000..456c09c42d6276611e62f28de76ab36f
 +            "SELECT p.id, p.name, s.id, s.blobname
 +               FROM slothfulchat_sticker_packs p
 +               LEFT JOIN slothfulchat_stickers s ON s.pack_id=p.id
-+              ORDER BY p.name COLLATE NOCASE, p.id, s.id",
++              ORDER BY p.position, p.name COLLATE NOCASE, p.id, s.position, s.id",
 +            (),
 +            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
 +        )
@@ -639,7 +670,8 @@ index 0000000000000000000000000000000000000000..456c09c42d6276611e62f28de76ab36f
 +        let inserted = context
 +            .sql
 +            .execute(
-+                "INSERT OR IGNORE INTO slothfulchat_sticker_packs (name) VALUES (?)",
++                "INSERT OR IGNORE INTO slothfulchat_sticker_packs (name, position)
++                 VALUES (?, (SELECT IFNULL(MAX(position), 0) + 1 FROM slothfulchat_sticker_packs))",
 +                (&candidate,),
 +            )
 +            .await?;
@@ -769,7 +801,9 @@ index 0000000000000000000000000000000000000000..456c09c42d6276611e62f28de76ab36f
 +            )?;
 +            ensure!(exists, "no sticker pack {pack_id}");
 +            t.execute(
-+                "INSERT OR IGNORE INTO slothfulchat_stickers (pack_id, blobname) VALUES (?, ?)",
++                "INSERT OR IGNORE INTO slothfulchat_stickers (pack_id, blobname, position)
++                 VALUES (?1, ?2, (SELECT IFNULL(MAX(position), 0) + 1
++                                    FROM slothfulchat_stickers WHERE pack_id=?1))",
 +                (pack_id, blobname),
 +            )?;
 +            let id = t.query_row(
@@ -782,8 +816,8 @@ index 0000000000000000000000000000000000000000..456c09c42d6276611e62f28de76ab36f
 +        .await
 +}
 +
-+/// Moves a sticker to another pack. If that pack already has it, the moved
-+/// one is simply dropped.
++/// Moves a sticker to the end of another pack. If that pack already has it,
++/// the moved one is simply dropped.
 +pub async fn move_sticker(context: &Context, sticker_id: u32, to_pack_id: u32) -> Result<()> {
 +    let blobname = sticker_blobname(context, sticker_id).await?;
 +    insert_sticker(context, to_pack_id, &blobname).await?;
@@ -847,6 +881,84 @@ index 0000000000000000000000000000000000000000..456c09c42d6276611e62f28de76ab36f
 +            Ok(())
 +        })
 +        .await
++}
++
++/// Puts the listed packs first, in that order; the others follow in their old
++/// order. Unknown ids are ignored.
++pub async fn reorder_packs(context: &Context, pack_ids: &[u32]) -> Result<()> {
++    reorder(
++        context,
++        "slothfulchat_sticker_packs",
++        "SELECT id FROM slothfulchat_sticker_packs ORDER BY position, name COLLATE NOCASE, id",
++        (),
++        pack_ids,
++    )
++    .await
++}
++
++/// Puts the listed stickers of pack `pack_id` first, in that order; the others
++/// follow in their old order. Ids not in that pack are ignored.
++pub async fn reorder_stickers(context: &Context, pack_id: u32, sticker_ids: &[u32]) -> Result<()> {
++    reorder(
++        context,
++        "slothfulchat_stickers",
++        "SELECT id FROM slothfulchat_stickers WHERE pack_id=? ORDER BY position, id",
++        (pack_id,),
++        sticker_ids,
++    )
++    .await
++}
++
++/// Renumbers `table`'s `position` for the ids `select` returns (in their
++/// current order): `wanted` first, then the rest.
++// ponytail: O(n²) `contains` scans and one UPDATE per row, fine for tens of
++// packs/stickers; switch to a HashSet if they ever number in the thousands.
++async fn reorder(
++    context: &Context,
++    table: &str,
++    select: &str,
++    params: impl rusqlite::Params + Send,
++    wanted: &[u32],
++) -> Result<()> {
++    context
++        .sql
++        .transaction(move |t| {
++            let current: Vec<u32> = t
++                .prepare(select)?
++                .query_map(params, |row| row.get(0))?
++                .collect::<rusqlite::Result<_>>()?;
++            let mut order: Vec<u32> = Vec::with_capacity(current.len());
++            for id in wanted.iter().chain(&current) {
++                if current.contains(id) && !order.contains(id) {
++                    order.push(*id);
++                }
++            }
++            let mut update = t.prepare(&format!("UPDATE {table} SET position=? WHERE id=?"))?;
++            for (position, id) in order.iter().enumerate() {
++                update.execute((position, id))?;
++            }
++            Ok(())
++        })
++        .await
++}
++
++/// Adds the `position` columns to sticker tables created before they existed.
++/// Idempotent; runs on every start, next to the `CREATE TABLE IF NOT EXISTS`.
++pub(crate) fn add_position_columns(conn: &rusqlite::Connection) -> Result<()> {
++    for table in ["slothfulchat_sticker_packs", "slothfulchat_stickers"] {
++        let has: bool = conn.query_row(
++            "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name='position'",
++            (table,),
++            |row| row.get(0),
++        )?;
++        if !has {
++            conn.execute(
++                &format!("ALTER TABLE {table} ADD COLUMN position INTEGER NOT NULL DEFAULT 0"),
++                (),
++            )?;
++        }
++    }
++    Ok(())
 +}
 +
 +async fn sticker_blobname(context: &Context, sticker_id: u32) -> Result<String> {
@@ -1015,10 +1127,10 @@ index 0000000000000000000000000000000000000000..456c09c42d6276611e62f28de76ab36f
 +mod sticker_packs_tests;
 diff --git a/src/sticker_packs/sticker_packs_tests.rs b/src/sticker_packs/sticker_packs_tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..abf7972c6e56f4dc51c9663e412534ded6059c3b
+index 0000000000000000000000000000000000000000..9250e56aaa50dabd1ac979b1d97119d57b084c12
 --- /dev/null
 +++ b/src/sticker_packs/sticker_packs_tests.rs
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,304 @@
 +use super::*;
 +use crate::test_utils::TestContext;
 +
@@ -1242,5 +1354,84 @@ index 0000000000000000000000000000000000000000..abf7972c6e56f4dc51c9663e412534de
 +    let packs = get_packs(&to).await?;
 +    let copied = packs.iter().find(|p| p.id == new).unwrap();
 +    assert_eq!(copied.stickers[0].emojis, ["🐶"]);
++    Ok(())
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn test_reorder() -> Result<()> {
++    let t = TestContext::new_alice().await;
++    let ids = |p: &[StickerPack]| p.iter().map(|p| p.id).collect::<Vec<_>>();
++    let a = create_pack(&t, "a").await?;
++    let b = create_pack(&t, "b").await?;
++    let c = create_pack(&t, "c").await?;
++    // Unknown and duplicate ids are ignored; unlisted packs follow.
++    reorder_packs(&t, &[c, 999, a, c]).await?;
++    assert_eq!(ids(&get_packs(&t).await?), [c, a, b]);
++    let d = create_pack(&t, "0 first by name").await?;
++    assert_eq!(
++        ids(&get_packs(&t).await?),
++        [c, a, b, d],
++        "new pack goes last"
++    );
++
++    let mut s = Vec::new();
++    for i in 0..3u8 {
++        let path = write_tmp(&t, &format!("{i}.gif"), &[GIF, &[i]].concat()).await?;
++        s.push(add_sticker_from_file(&t, a, &path, "x.gif").await?);
++    }
++    let foreign = add_sticker_from_msg(&t, b, send_sticker(&t).await?).await?;
++    let sticker_ids = |packs: Vec<StickerPack>, pack: u32| {
++        packs
++            .into_iter()
++            .find(|p| p.id == pack)
++            .unwrap()
++            .stickers
++            .iter()
++            .map(|s| s.id)
++            .collect::<Vec<_>>()
++    };
++    reorder_stickers(&t, a, &[s[2], foreign, s[0]]).await?;
++    assert_eq!(sticker_ids(get_packs(&t).await?, a), [s[2], s[0], s[1]]);
++    assert_eq!(sticker_ids(get_packs(&t).await?, b), [foreign]);
++
++    let path = write_tmp(&t, "3.gif", &[GIF, b"3"].concat()).await?;
++    let new = add_sticker_from_file(&t, a, &path, "x.gif").await?;
++    assert_eq!(
++        sticker_ids(get_packs(&t).await?, a),
++        [s[2], s[0], s[1], new]
++    );
++
++    // Moving makes a new row in the target pack, so compare by image.
++    let path_of = |packs: &[StickerPack], id: u32| {
++        packs
++            .iter()
++            .flat_map(|p| &p.stickers)
++            .find(|s| s.id == id)
++            .map(|s| s.path.clone())
++    };
++    let foreign_path = path_of(&get_packs(&t).await?, foreign);
++    move_sticker(&t, foreign, a).await?;
++    let packs = get_packs(&t).await?;
++    let last = *sticker_ids(packs.clone(), a).last().unwrap();
++    assert_eq!(path_of(&packs, last), foreign_path, "moved in goes last");
++    Ok(())
++}
++
++#[test]
++fn test_add_position_columns_to_old_tables() -> Result<()> {
++    let conn = rusqlite::Connection::open_in_memory()?;
++    conn.execute_batch(
++        "CREATE TABLE slothfulchat_sticker_packs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);
++         CREATE TABLE slothfulchat_stickers (id INTEGER PRIMARY KEY AUTOINCREMENT, pack_id INTEGER NOT NULL, blobname TEXT NOT NULL);
++         INSERT INTO slothfulchat_sticker_packs (name) VALUES ('old');",
++    )?;
++    add_position_columns(&conn)?;
++    add_position_columns(&conn)?;
++    let position: i64 =
++        conn.query_row("SELECT position FROM slothfulchat_sticker_packs", (), |r| {
++            r.get(0)
++        })?;
++    assert_eq!(position, 0);
++    conn.prepare("SELECT position FROM slothfulchat_stickers")?;
 +    Ok(())
 +}

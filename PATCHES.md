@@ -353,6 +353,12 @@ exists:
   the empty sticker tab links the Public Bots directory pre-searched for
   "sticker" (hidden with the other community suggestions). Backup export
   notes that other Delta Chat apps don't restore sticker packs.
+  Packs and stickers keep a user order (position columns, reorder RPCs):
+  reorder by drag or from the menus; drop zones say what a drop will do; a
+  zip dropped on a pack fills that pack; touch drags auto-scroll; packs
+  collapse; the sticker tab has a "Recently Used" row (per account, in
+  localStorage) and remembers the last tab. Animated stickers play only
+  while on screen (`desktop/1014`).
   `core/1027`, `desktop/1070`
 - **Sticker suggestions** (opt-in: Settings → Experimental → Composer) —
   when the message is exactly one emoji, a strip above the input shows the

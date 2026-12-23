@@ -39,29 +39,218 @@ patch); this is the UI for them.
   backup is imported elsewhere, shown only to users who have packs.
 - Public Bots dialog takes an initialQuery; the community-suggestions
   setting description names the sticker link too.
+
+Later additions:
+- Sticker tab: remembers the last tab, responsive grid (about 4 columns on
+  phones), theme colours instead of fixed greys, no empty-state flash while
+  loading, 44px pack-bar targets kept in view with an overflow fade,
+  accessible names (emojis) on stickers, "Edit Emojis…" in the sticker
+  menu, a tap that can't send keeps the picker open, and a "Recently Used"
+  row first (last 16 sent stickers per account in localStorage, filtered
+  to stickers still in a pack).
+- "Add to Sticker Collection" confirms which pack it went to, or says why
+  it failed.
+- Manage Stickers: packs and stickers reorder by drag (insertion line) or
+  Move Up/Down/Left/Right/to Start in the menus (core reorder RPCs); drop
+  zones say what a drop does ("Add to / Move to / Copy to <pack>", "Drop
+  here to make a new pack"), a zip dropped on a pack fills that pack; touch
+  drags auto-scroll near the edges; packs and the Recently Seen / Other
+  Profiles sections (now above the packs) collapse, remembered; deleting a
+  sticker asks first; imports show "n / N"; loading and empty states; plural
+  counts; consistent "Add" wording; full screen on phones.
+- Pack card and inspector: "View Pack", "Added ✓ · Manage", ←/→ and swipe
+  between stickers in the big preview, the toast says where the pack is,
+  and the card's state follows pack changes (stickerPacksChanged).
 ---
- packages/frontend/src/backend/stickerPacks.ts |  62 ++
- .../src/components/Settings/Backup.tsx        |  12 +-
- .../src/components/Settings/ChatsAndMedia.tsx |   2 +-
- .../StickerPacks/ManageStickers.tsx           | 722 ++++++++++++++++++
- .../src/components/StickerPacks/index.tsx     | 412 ++++++++++
- .../StickerPacks/styles.module.scss           | 402 ++++++++++
- .../attachment/messageAttachment.tsx          |  13 +-
- .../composer/EmojiAndStickerPicker.tsx        | 224 +++++-
- .../components/dialogs/PublicBots/index.tsx   |  33 +-
- .../src/components/message/Message.tsx        |  12 +
- 10 files changed, 1856 insertions(+), 38 deletions(-)
+ .../scss/composer/_emoji-sticker-picker.scss  |   84 +-
+ packages/frontend/src/backend/stickerPacks.ts |   70 ++
+ .../src/components/Dialog/styles.module.scss  |   36 +-
+ .../src/components/Settings/Backup.tsx        |   12 +-
+ .../src/components/Settings/ChatsAndMedia.tsx |    2 +-
+ .../StickerPacks/ManageStickers.tsx           | 1113 +++++++++++++++++
+ .../src/components/StickerPacks/index.tsx     |  571 +++++++++
+ .../src/components/StickerPacks/order.ts      |   25 +
+ .../StickerPacks/styles.module.scss           |  566 +++++++++
+ .../attachment/messageAttachment.tsx          |   40 +-
+ .../composer/EmojiAndStickerPicker.tsx        |  354 +++++-
+ .../src/components/composer/recentStickers.ts |   66 +
+ .../components/dialogs/PublicBots/index.tsx   |   33 +-
+ .../src/components/message/Message.tsx        |   23 +-
+ .../frontend/src/tests/recentStickers.test.ts |   36 +
+ .../frontend/src/tests/stickerOrder.test.ts   |   25 +
+ 16 files changed, 2952 insertions(+), 104 deletions(-)
  create mode 100644 packages/frontend/src/backend/stickerPacks.ts
  create mode 100644 packages/frontend/src/components/StickerPacks/ManageStickers.tsx
  create mode 100644 packages/frontend/src/components/StickerPacks/index.tsx
+ create mode 100644 packages/frontend/src/components/StickerPacks/order.ts
  create mode 100644 packages/frontend/src/components/StickerPacks/styles.module.scss
+ create mode 100644 packages/frontend/src/components/composer/recentStickers.ts
+ create mode 100644 packages/frontend/src/tests/recentStickers.test.ts
+ create mode 100644 packages/frontend/src/tests/stickerOrder.test.ts
 
+diff --git a/packages/frontend/scss/composer/_emoji-sticker-picker.scss b/packages/frontend/scss/composer/_emoji-sticker-picker.scss
+index cd6ca70ba75a42915c897a12251fc54d418b3f3a..ac5fa5313ff1c9f6c3e45d640a1f1c1d6d562ae7 100644
+--- a/packages/frontend/scss/composer/_emoji-sticker-picker.scss
++++ b/packages/frontend/scss/composer/_emoji-sticker-picker.scss
+@@ -4,7 +4,12 @@
+ $esp-height: 70vh;
+ $esp-header-height: 40px;
+ $esp-footer-height: 30px;
+-$esp-border-color: #00000017;
++$esp-border-color: var(--separatorColor);
++// --emojiMartBg isn't set by every theme; the picker's own background is
++// what shows through then
++$esp-panel-bg: var(--emojiMartBg, var(--picker-Background));
++// a tint of the text colour, readable in every theme (as _completion-menu)
++$esp-hover-bg: color-mix(in srgb, var(--textPrimary) 16%, var(--bgPrimary));
+ $emojimart-search-height: 31px + 6px;
+ 
+ .emoji-sticker-picker {
+@@ -24,7 +29,7 @@ $emojimart-search-height: 31px + 6px;
+     width: 100%;
+     height: $esp-header-height;
+     display: flex;
+-    border-bottom: 1px solid #00000017;
++    border-bottom: 1px solid $esp-border-color;
+ 
+     .selector-button {
+       background: transparent;
+@@ -36,7 +41,7 @@ $emojimart-search-height: 31px + 6px;
+       border-bottom-style: solid;
+       border-bottom-width: 4px;
+       border-bottom-color: transparent;
+-      color: grey;
++      color: var(--textSecondary);
+ 
+       &:last-child {
+         float: right; // TODO: do this with flex box instead
+@@ -46,6 +51,11 @@ $emojimart-search-height: 31px + 6px;
+         cursor: pointer;
+       }
+ 
++      &:focus-visible {
++        outline: 2px solid var(--colorPrimary);
++        outline-offset: -2px;
++      }
++
+       &.selected {
+         color: var(--emojiSelectorSelectionColor) !important;
+         border-bottom-color: var(--emojiSelectorSelectionColor) !important;
+@@ -61,7 +71,7 @@ $emojimart-search-height: 31px + 6px;
+   }
+ 
+   div.sticker-picker {
+-    background: var(--emojiMartBg);
++    background: $esp-panel-bg;
+     width: 100%;
+     display: flex;
+     overflow: auto;
+@@ -84,9 +94,7 @@ $emojimart-search-height: 31px + 6px;
+       .sticker-pack {
+         & > .title {
+           padding: $pack-title-vertical-padding 0px;
+-          color: grey;
+-          font-size: large;
+-          font-weight: 500;
++          color: var(--textSecondary);
+           text-transform: capitalize;
+           font-family: var(--font-family);
+           font-size: $pack-title-font-size;
+@@ -94,41 +102,73 @@ $emojimart-search-height: 31px + 6px;
+           font-weight: 500;
+           position: sticky;
+           top: -1px;
+-          background-color: var(--picker-Background);
++          background-color: $esp-panel-bg;
+         }
++        // ~4 columns on a 360px phone, 5 at the picker's full width
+         & > .container {
+-          display: flex;
+-          flex-wrap: wrap;
+-          justify-content: space-between;
++          display: grid;
++          grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
++          gap: 4px;
+ 
+           & > .sticker {
+             display: flex;
+             justify-content: center;
+-            width: 133px;
+-            height: 133px;
+-            border-radius: 4px;
+-
+             align-items: center;
+-            padding: 0;
++            aspect-ratio: 1;
++            min-width: 0;
++            border-radius: 4px;
++            padding: 3px;
+             margin: 0;
+             background-color: transparent;
+-            border-color: transparent;
++            border: none;
++            cursor: pointer;
+ 
+             &:hover,
+-            &:focus {
+-              background-color: lightgrey;
+-              cursor: pointer;
++            &:focus-visible {
++              background-color: $esp-hover-bg;
++            }
++
++            &:focus-visible {
++              outline: 2px solid var(--colorPrimary);
++              outline-offset: -2px;
+             }
+ 
+             img {
+-              max-height: calc(133px - 6px);
+-              max-width: calc(133px - 6px);
++              width: 100%;
++              height: 100%;
+               object-fit: contain;
+             }
++
++            // LottieSticker sets a fixed size inline; fill the cell instead
++            .sticker-lottie-thumb {
++              width: 100% !important;
++              height: 100% !important;
++            }
+           }
+         }
+       }
+     }
++    // the pack bar (base styles in StickerPacks/styles.module.scss)
++    .sticker-pack-bar {
++      scroll-padding-inline: 16px;
++
++      &[data-overflows='true'] {
++        mask-image: linear-gradient(
++          to right,
++          transparent,
++          #000 16px,
++          #000 calc(100% - 16px),
++          transparent
++        );
++      }
++
++      .sticker-pack-bar-item {
++        width: 44px;
++        min-width: 44px;
++        font-size: 22px;
++      }
++    }
++
+     .sticker-hint {
+       font-size: large;
+       text-align: center;
 diff --git a/packages/frontend/src/backend/stickerPacks.ts b/packages/frontend/src/backend/stickerPacks.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..24e328b82874cf3f0299c406eb7ec675b869bb9b
+index 0000000000000000000000000000000000000000..1bc08ba2346bbb54b4607071f922d946d960c1b9
 --- /dev/null
 +++ b/packages/frontend/src/backend/stickerPacks.ts
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,70 @@
 +import { BackendRemote } from '../backend-com'
 +
 +// The sticker pack RPCs come from the fork's regenerated local jsonrpc
@@ -123,7 +312,62 @@ index 0000000000000000000000000000000000000000..24e328b82874cf3f0299c406eb7ec675
 +    packId: number
 +  ): Promise<number>
 +  getUnsavedStickerMessages(accountId: number, limit: number): Promise<number[]>
++  /** sets the order of the listed packs; getStickerPacks returns user order */
++  reorderStickerPacks(accountId: number, packIds: number[]): Promise<void>
++  /** sets the order within a pack; new and moved-in stickers go last */
++  reorderStickers(
++    accountId: number,
++    packId: number,
++    stickerIds: number[]
++  ): Promise<void>
 +}
+diff --git a/packages/frontend/src/components/Dialog/styles.module.scss b/packages/frontend/src/components/Dialog/styles.module.scss
+index f6da5903bf9916047d3a7d8ab19fc6727b362674..6f2ac3a8ee3ba93468b01f62f61f0e70753836f2 100644
+--- a/packages/frontend/src/components/Dialog/styles.module.scss
++++ b/packages/frontend/src/components/Dialog/styles.module.scss
+@@ -54,23 +54,25 @@ $paddingVertical: 20px;
+    name dialogs added by later patches; unmatched selectors are inert. */
+ @media (max-width: variables.$dialog-breakpoint) {
+   .dialog:is(
+-      [data-testid='settings-dialog'],
+-      [data-testid='settings-section-dialog'],
+-      [data-testid='about-dialog'],
+-      [data-testid='connectivity-dialog'],
+-      [data-testid='create-chat-dialog'],
+-      [data-testid='clone-chat-dialog'],
+-      [data-testid='create-group-dialog'],
+-      [data-testid='create-broadcast-dialog'],
+-      [data-testid='edit-profile-dialog'],
+-      [data-testid='media-view-dialog'],
+-      [data-testid='public-bots-dialog'],
+-      [data-testid='public-channels-dialog'],
+-      [data-testid='qr-dialog'],
+-      [data-testid='qrscan-dialog'],
+-      [data-testid='view-group-dialog'],
+-      [data-testid='view-profile-dialog']
+-    ) {
++    [data-testid='settings-dialog'],
++    [data-testid='settings-section-dialog'],
++    [data-testid='about-dialog'],
++    [data-testid='connectivity-dialog'],
++    [data-testid='create-chat-dialog'],
++    [data-testid='clone-chat-dialog'],
++    [data-testid='create-group-dialog'],
++    [data-testid='create-broadcast-dialog'],
++    [data-testid='edit-profile-dialog'],
++    [data-testid='manage-stickers-dialog'],
++    [data-testid='media-view-dialog'],
++    [data-testid='public-bots-dialog'],
++    [data-testid='public-channels-dialog'],
++    [data-testid='qr-dialog'],
++    [data-testid='qrscan-dialog'],
++    [data-testid='sticker-pack-inspector'],
++    [data-testid='view-group-dialog'],
++    [data-testid='view-profile-dialog']
++  ) {
+     border-radius: 0;
+     box-shadow: none;
+     margin: 0;
 diff --git a/packages/frontend/src/components/Settings/Backup.tsx b/packages/frontend/src/components/Settings/Backup.tsx
 index 262c9daa322e3d7c31c861da58b5063dcf3df405..71d9ff4b36045cc3d8141ea157f987ef7b55f988 100644
 --- a/packages/frontend/src/components/Settings/Backup.tsx
@@ -170,10 +414,10 @@ index 3e76a2c458e5d678daae7219ece178ccfa8408c5..3d1229506136dcd8d7cd7b7617659442
            <DesktopSettingsSwitch
 diff --git a/packages/frontend/src/components/StickerPacks/ManageStickers.tsx b/packages/frontend/src/components/StickerPacks/ManageStickers.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6fda6878b
+index 0000000000000000000000000000000000000000..b8d890e19ec3f672a295079d63338828cb4629d2
 --- /dev/null
 +++ b/packages/frontend/src/components/StickerPacks/ManageStickers.tsx
-@@ -0,0 +1,722 @@
+@@ -0,0 +1,1113 @@
 +import React, {
 +  useCallback,
 +  useContext,
@@ -195,18 +439,23 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +  OkCancelFooterAction,
 +} from '../Dialog'
 +import { DeltaInput } from '../Login-Styles'
-+import EmojiPicker from '../EmojiPicker'
++import Spinner from '../Spinner'
 +import { ContextMenuContext } from '../../contexts/ContextMenuContext'
 +import useDialog from '../../hooks/dialog/useDialog'
 +import useConfirmationDialog from '../../hooks/dialog/useConfirmationDialog'
 +import useTranslationFunction from '../../hooks/useTranslationFunction'
 +import { mouseEventToPosition } from '../../utils/mouseEventToPosition'
 +import {
++  EditEmojisDialog,
 +  StickerThumb,
 +  importStickerZip,
++  isZipFile,
++  onStickerPacksChanged,
 +  reportStickerError,
++  stickerPacksChanged,
 +  stickersApi,
 +} from '.'
++import { placeId, type Side } from './order'
 +
 +import type { DialogProps } from '../../contexts/DialogContext'
 +import type { ContextMenuItem } from '../ContextMenu'
@@ -214,6 +463,7 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +import styles from './styles.module.scss'
 +
 +type Pack = StickerPackObject
++type Sticker = Pack['stickers'][number]
 +type OtherProfile = { id: number; name: string; packs: Pack[] }
 +
 +const THUMB = 64
@@ -222,18 +472,74 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +const TOUCH_ARM_MS = 250
 +/** Movement below this is the finger being imprecise, not a gesture. */
 +const TOUCH_SLOP_PX = 8
-+
-+type DragData = { stickerId?: number; msgId?: number }
-+
-+/** the pack section under a point, for touch drops */
-+const packAt = (x: number, y: number) => {
-+  const el = document
-+    .elementFromPoint(x, y)
-+    ?.closest<HTMLElement>('[data-pack-id]')
-+  return el ? Number(el.dataset.packId) : null
-+}
++/** a touch drag this close to the list's top/bottom edge scrolls it */
++const EDGE_PX = 60
 +/** how many unsaved stickers "Recently seen" offers */
 +const RECENT_LIMIT = 40
++/** the core's errors for a file that is no sticker or too big; any other
++ * failure is shown to the user as it is */
++const FORMAT_ERROR = /is not a sticker|is not a valid|too big/
++const COLLAPSED_KEY = 'slothful-sticker-packs-collapsed'
++
++/** what is being dragged: a sticker (of a pack, or seen in a chat), a pack
++ * by its handle, or files from another app */
++type DragData = {
++  stickerId?: number
++  fromPack?: number
++  msgId?: number
++  packId?: number
++}
++type Dragged = DragData | 'files'
++/** where a drop goes: into a pack (before/after one of its stickers, or last)
++ * or before/after a pack when reordering packs; 'new' makes a pack */
++type Target = { packId: number | 'new'; stickerId?: number; side: Side }
++type Drop = { target: Target; label: string }
++
++const NEW: Target = { packId: 'new', side: 'after' }
++const isPackDrag = (d: Dragged | null): d is DragData =>
++  d != null && d !== 'files' && d.packId != null
++
++/** The drop target under a point (`el` is the element there). Mouse and touch
++ * drags both land here. */
++function targetAt(
++  el: Element | null,
++  x: number,
++  y: number,
++  dragged: Dragged
++): Target | null {
++  if (!el) return null
++  if (el.closest('[data-new-pack]')) return isPackDrag(dragged) ? null : NEW
++  const section = el.closest<HTMLElement>('[data-pack-id]')
++  // files dropped on empty space make a new pack
++  if (!section) return dragged === 'files' ? NEW : null
++  const packId = Number(section.dataset.packId)
++  if (isPackDrag(dragged)) {
++    const r = section.getBoundingClientRect()
++    return { packId, side: y < r.top + r.height / 2 ? 'before' : 'after' }
++  }
++  // ponytail: files go last, wherever they are dropped in a pack
++  const sticker =
++    dragged === 'files' ? null : el.closest<HTMLElement>('[data-sticker-id]')
++  if (!sticker) return { packId, side: 'after' }
++  const r = sticker.getBoundingClientRect()
++  // ponytail: the left half is "before" in RTL too; flip by `dir` if asked
++  return {
++    packId,
++    stickerId: Number(sticker.dataset.stickerId),
++    side: x < r.left + r.width / 2 ? 'before' : 'after',
++  }
++}
++
++const sameDrop = (a: Drop | null, b: Drop | null) =>
++  JSON.stringify(a) === JSON.stringify(b)
++
++function loadCollapsed(): Set<string> {
++  try {
++    return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]'))
++  } catch {
++    return new Set()
++  }
++}
 +
 +/** Asks for a pack name; resolves to it, or null on cancel. */
 +function PackNameDialog({
@@ -252,6 +558,12 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +    onDone(result)
 +    onClose()
 +  }
++  // after the dialog's showModal, so renaming starts with the name selected
++  useEffect(() => {
++    ;(
++      document.getElementById('sticker-pack-name') as HTMLInputElement
++    )?.select()
++  }, [])
 +  return (
 +    <Dialog onClose={() => close(null)} canOutsideClickClose={true}>
 +      <DialogHeader title={title} />
@@ -264,84 +576,30 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +          <DialogContent>
 +            <DeltaInput
 +              id='sticker-pack-name'
-+              placeholder={tx('sticker_packs_name')}
++              label={tx('sticker_packs_name')}
 +              value={name}
++              autoFocus
 +              onChange={(ev: React.ChangeEvent<HTMLInputElement>) =>
 +                setName(ev.target.value)
 +              }
 +            />
 +          </DialogContent>
 +        </DialogBody>
-+        <OkCancelFooterAction onCancel={() => close(null)} onOk='submit' />
++        <OkCancelFooterAction
++          onCancel={() => close(null)}
++          onOk='submit'
++          disableOK={!name.trim()}
++        />
 +      </form>
 +    </Dialog>
 +  )
 +}
 +
-+/** the core keeps at most this many per sticker */
-+const MAX_EMOJIS = 16
-+
-+/** Edits the emojis a sticker stands for: removable chips plus a picker. */
-+function StickerEmojisDialog({
-+  onClose,
-+  initial,
-+  onDone,
-+}: DialogProps & {
-+  initial: string[]
-+  onDone: (emojis: string[]) => void
-+}) {
-+  const tx = useTranslationFunction()
-+  const [emojis, setEmojis] = useState(initial)
-+  return (
-+    <Dialog onClose={onClose} canOutsideClickClose={false}>
-+      <DialogHeader title={tx('sticker_packs_edit_emojis')} />
-+      <DialogBody>
-+        <DialogContent>
-+          <div className={styles.hint}>{tx('sticker_packs_emojis_hint')}</div>
-+          <div className={styles.emojiChips}>
-+            {emojis.map(e => (
-+              <button
-+                type='button'
-+                key={e}
-+                className={styles.emojiChip}
-+                aria-label={tx('sticker_packs_remove_emoji', e)}
-+                onClick={() => setEmojis(emojis.filter(x => x !== e))}
-+              >
-+                {e} ×
-+              </button>
-+            ))}
-+          </div>
-+          <EmojiPicker
-+            role={undefined}
-+            id={undefined}
-+            labelledBy={undefined}
-+            onSelect={({ native }) =>
-+              setEmojis(list =>
-+                list.includes(native) || list.length >= MAX_EMOJIS
-+                  ? list
-+                  : [...list, native]
-+              )
-+            }
-+          />
-+        </DialogContent>
-+      </DialogBody>
-+      <OkCancelFooterAction
-+        onCancel={onClose}
-+        confirmLabel={tx('save')}
-+        onOk={() => {
-+          onDone(emojis)
-+          onClose()
-+        }}
-+      />
-+    </Dialog>
-+  )
-+}
-+
 +/**
-+ * Sticker pack editor: create, rename, delete and export packs, move or copy
-+ * stickers between them (drag and drop, or the context menu, which a long
-+ * press opens on touch), add image files, add stickers seen in chats, import
-+ * zips and packs of the user's other profiles.
++ * Sticker pack editor: create, rename, reorder, collapse, delete and export
++ * packs, move, copy or reorder stickers (drag and drop, or the context menu,
++ * which a long press opens on touch), add image files, add stickers seen in
++ * chats, import zips and packs of the user's other profiles.
 + */
 +export default function ManageStickersDialog({ onClose }: DialogProps) {
 +  const tx = useTranslationFunction()
@@ -351,12 +609,25 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +  const { openContextMenu } = useContext(ContextMenuContext)
 +  const rpc = rpcStickers
 +
-+  const [packs, setPacks] = useState<Pack[]>([])
++  /** null until loaded */
++  const [packs, setPacks] = useState<Pack[] | null>(null)
 +  const [recent, setRecent] = useState<Type.Message[]>([])
 +  const [others, setOthers] = useState<OtherProfile[]>([])
-+  const [dropTarget, setDropTarget] = useState<number | null>(null)
++  const [expandedOther, setExpandedOther] = useState<string | null>(null)
++  const [collapsed, setCollapsed] = useState(loadCollapsed)
++  /** an import or file add is running; total 0 = no count known yet */
++  const [busy, setBusy] = useState<{ done: number; total: number } | null>(null)
++  /** what is being dragged over the dialog, and where it would land */
++  const [dragging, setDragging] = useState<Dragged | null>(null)
++  const [drop, setDropState] = useState<Drop | null>(null)
++  const setDrop = (next: Drop | null) =>
++    setDropState(prev => (sameDrop(prev, next) ? prev : next))
++  /** the running mouse drag's data: dragover can't read dataTransfer */
++  const dragRef = useRef<DragData | null>(null)
++  const bodyRef = useRef<HTMLDivElement>(null)
 +  const [touchDrag, setTouchDrag] = useState<{
-+    path: string
++    path?: string
++    label?: string
 +    x: number
 +    y: number
 +  } | null>(null)
@@ -378,14 +649,16 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +    }
 +  }, [accountId, rpc])
 +
++  // every change, here or elsewhere (an import from a chat), reloads
++  useEffect(() => onStickerPacksChanged(refresh), [refresh])
++
 +  /** the running touch drag's teardown, so unmounting can end it */
 +  const endTouchDrag = useRef<(() => void) | null>(null)
 +  useEffect(() => () => endTouchDrag.current?.(), [])
 +
-+  // Files dropped beside a pack (toolbar, Recently Seen, gaps) must not fall
-+  // through to the browser, which would open them in place of the app. Pack
-+  // sections handle their own drops first (React's root listener runs before
-+  // document's).
++  // Files dropped beside the list (the header) must not fall through to the
++  // browser, which would open them in place of the app. The list handles its
++  // own drops first (React's root listener runs before document's).
 +  // ponytail: document-wide while the dialog is up; it's modal, so nothing
 +  // else takes drops meanwhile.
 +  useEffect(() => {
@@ -420,9 +693,36 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +    })().catch(() => {})
 +  }, [accountId, refresh, rpc])
 +
++  const toggleCollapsed = (key: string) =>
++    setCollapsed(prev => {
++      const next = new Set(prev)
++      if (!next.delete(key)) next.add(key)
++      // ponytail: ids of deleted packs stay in the list; a few bytes each
++      try {
++        localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]))
++      } catch {
++        /* private mode: just not remembered */
++      }
++      return next
++    })
++
 +  /** runs an action, then reloads; failures go to the user, not the console */
 +  const run = (action: () => Promise<unknown>) =>
-+    action().catch(reportStickerError).finally(refresh)
++    action().catch(reportStickerError).finally(stickerPacksChanged)
++
++  /** like run, with the busy spinner up and the import actions disabled */
++  const withBusy = async (action: () => Promise<unknown>) => {
++    setBusy({ done: 0, total: 0 })
++    try {
++      await action()
++    } catch (error) {
++      reportStickerError(error)
++    } finally {
++      setBusy(null)
++      stickerPacksChanged()
++    }
++  }
++  const onProgress = (done: number, total: number) => setBusy({ done, total })
 +
 +  const askName = (title: string, initial = '') =>
 +    new Promise<string | null>(resolve =>
@@ -440,9 +740,51 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +      properties: ['openFile'],
 +    })
 +    if (!path) return
-+    await importStickerZip(tx, path, basename(path))
-+    await runtime.removeTempFile(path).catch(() => {})
-+    refresh()
++    await withBusy(async () => {
++      await importStickerZip(tx, path, basename(path), { onProgress })
++      await runtime.removeTempFile(path).catch(() => {})
++    })
++  }
++
++  /** Adds files to a pack: images as stickers, a zip's stickers into it.
++   * Tells what failed, with the reason unless it's the format or size. */
++  const addFiles = async (
++    pack: Pick<Pack, 'id' | 'name'>,
++    files: { name: string; stage: () => Promise<string> }[]
++  ) => {
++    let failed = 0
++    const reasons = new Set<string>()
++    for (const [i, file] of files.entries()) {
++      setBusy({ done: i, total: files.length })
++      let path: string | null = null
++      try {
++        path = await file.stage()
++        if (isZipFile(file.name)) {
++          await importStickerZip(tx, path, file.name, {
++            intoPackId: pack.id,
++            intoPackName: pack.name,
++            onProgress,
++          })
++        } else {
++          await rpc.addStickerFromFile(accountId, pack.id, path, file.name)
++        }
++      } catch (error) {
++        failed++
++        const text = error instanceof Error ? error.message : String(error)
++        if (!FORMAT_ERROR.test(text)) reasons.add(text)
++      } finally {
++        if (path) await runtime.removeTempFile(path).catch(() => {})
++      }
++    }
++    if (failed > 0) {
++      window.__userFeedback({
++        type: 'error',
++        text:
++          tx('sticker_packs_files_skipped', String(failed), {
++            quantity: failed,
++          }) + [...reasons].map(r => `\n(${r})`).join(''),
++      })
++    }
 +  }
 +
 +  const addImages = async (pack: Pack) => {
@@ -452,54 +794,86 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +      ],
 +      properties: ['openFile', 'multiSelections'],
 +    })
-+    let failed = 0
-+    for (const path of paths) {
-+      try {
-+        await rpc.addStickerFromFile(accountId, pack.id, path, basename(path))
-+      } catch {
-+        failed++
-+      }
-+      await runtime.removeTempFile(path).catch(() => {})
-+    }
-+    if (failed > 0) {
-+      window.__userFeedback({
-+        type: 'error',
-+        text: tx('sticker_packs_files_skipped', String(failed)),
-+      })
-+    }
-+    refresh()
++    if (paths.length === 0) return
++    await withBusy(() =>
++      addFiles(
++        pack,
++        paths.map(path => ({ name: basename(path), stage: async () => path }))
++      )
++    )
 +  }
 +
++  /** Images or pack zips dropped in from another app: into the pack they are
++   * dropped on, or, on empty space, each zip as its own pack and the images
++   * into a new one. */
++  const dropFiles = async (files: File[], packId: number | 'new') => {
++    const api = stickersApi()
++    if (!api) return
++    const staged = files.map(f => ({ name: f.name, stage: () => api.stage(f) }))
++    if (packId !== 'new') {
++      const pack = packs?.find(p => p.id === packId)
++      if (pack) await withBusy(() => addFiles(pack, staged))
++      return
++    }
++    const images = staged.filter(f => !isZipFile(f.name))
++    const name = images.length ? await askName(tx('sticker_packs_new')) : null
++    await withBusy(async () => {
++      for (const zip of staged.filter(f => isZipFile(f.name))) {
++        const path = await zip.stage()
++        await importStickerZip(tx, path, zip.name, { onProgress })
++        await runtime.removeTempFile(path).catch(() => {})
++      }
++      if (name) {
++        const id = await rpc.createStickerPack(accountId, name)
++        await addFiles({ id, name }, images)
++      }
++    })
++  }
++
++  const reorderPacks = (order: number[] | null) =>
++    order && run(() => rpc.reorderStickerPacks(accountId, order))
++  const reorderIn = (pack: Pack, order: number[] | null) =>
++    order && run(() => rpc.reorderStickers(accountId, pack.id, order))
++
 +  const packMenu = (ev: React.MouseEvent, pack: Pack) => {
++    const ids = (packs ?? []).map(p => p.id)
++    const i = ids.indexOf(pack.id)
 +    openContextMenu({
 +      ...mouseEventToPosition(ev),
 +      items: [
 +        {
-+          label: tx('sticker_packs_rename'),
++          label: tx('sticker_packs_rename') + '…',
 +          action: async () => {
 +            const name = await askName(tx('sticker_packs_rename'), pack.name)
 +            if (name) run(() => rpc.renameStickerPack(accountId, pack.id, name))
 +          },
 +        },
-+        ...(stickersApi() && pack.stickers.length > 0
-+          ? [
-+              {
-+                label: tx('sticker_packs_export'),
-+                action: () =>
-+                  run(() => stickersApi()!.exportPack(accountId, pack.id)),
-+              },
-+            ]
-+          : []),
++        i > 0 && {
++          label: tx('sticker_packs_move_up'),
++          action: () =>
++            reorderPacks(placeId(ids, pack.id, ids[i - 1], 'before')),
++        },
++        i < ids.length - 1 && {
++          label: tx('sticker_packs_move_down'),
++          action: () =>
++            reorderPacks(placeId(ids, pack.id, ids[i + 1], 'after')),
++        },
++        stickersApi() != null &&
++          pack.stickers.length > 0 && {
++            label: tx('sticker_packs_export'),
++            action: () =>
++              run(() => stickersApi()!.exportPack(accountId, pack.id)),
++          },
 +        { type: 'separator' },
 +        {
 +          label: tx('delete'),
 +          danger: true,
 +          action: async () => {
++            const n = pack.stickers.length
 +            const confirmed = await openConfirmationDialog({
-+              message: tx('sticker_packs_delete_ask', [
-+                pack.name,
-+                String(pack.stickers.length),
-+              ]),
++              message: tx('sticker_packs_delete_ask', [pack.name, String(n)], {
++                quantity: n,
++              }),
 +              confirmLabel: tx('delete'),
 +              isConfirmDanger: true,
 +            })
@@ -515,7 +889,7 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +    exclude: number | null,
 +    action: (packId: number) => Promise<unknown>
 +  ): ContextMenuItem[] => [
-+    ...packs
++    ...(packs ?? [])
 +      .filter(p => p.id !== exclude)
 +      .map(p => ({ label: p.name, action: () => run(() => action(p.id)) })),
 +    {
@@ -529,12 +903,10 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +    },
 +  ]
 +
-+  const stickerMenu = (
-+    ev: React.MouseEvent,
-+    pack: Pack,
-+    sticker: Pack['stickers'][number]
-+  ) => {
++  const stickerMenu = (ev: React.MouseEvent, pack: Pack, sticker: Sticker) => {
 +    ev.preventDefault()
++    const ids = pack.stickers.map(s => s.id)
++    const i = ids.indexOf(sticker.id)
 +    openContextMenu({
 +      ...mouseEventToPosition(ev),
 +      items: [
@@ -552,18 +924,35 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +        },
 +        {
 +          label: tx('sticker_packs_edit_emojis'),
++          action: () => openDialog(EditEmojisDialog, { sticker }),
++        },
++        i > 0 && {
++          label: tx('sticker_packs_move_left'),
 +          action: () =>
-+            openDialog(StickerEmojisDialog, {
-+              initial: sticker.emojis,
-+              onDone: (emojis: string[]) =>
-+                run(() => rpc.setStickerEmojis(accountId, sticker.id, emojis)),
-+            }),
++            reorderIn(pack, placeId(ids, sticker.id, ids[i - 1], 'before')),
++        },
++        i < ids.length - 1 && {
++          label: tx('sticker_packs_move_right'),
++          action: () =>
++            reorderIn(pack, placeId(ids, sticker.id, ids[i + 1], 'after')),
++        },
++        i > 1 && {
++          label: tx('sticker_packs_move_to_start'),
++          action: () =>
++            reorderIn(pack, placeId(ids, sticker.id, ids[0], 'before')),
 +        },
 +        { type: 'separator' },
 +        {
 +          label: tx('delete'),
 +          danger: true,
-+          action: () => run(() => rpc.removeSticker(accountId, sticker.id)),
++          action: async () => {
++            const confirmed = await openConfirmationDialog({
++              message: tx('sticker_packs_delete_sticker_ask', pack.name),
++              confirmLabel: tx('delete'),
++              isConfirmDanger: true,
++            })
++            if (confirmed) run(() => rpc.removeSticker(accountId, sticker.id))
++          },
 +        },
 +      ],
 +    })
@@ -584,96 +973,202 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +    })
 +  }
 +
-+  const dropSticker = (data: DragData, packId: number, copy: boolean) => {
-+    if (data.stickerId != null) {
-+      const id = data.stickerId
-+      run(() =>
-+        copy
-+          ? rpc.copySticker(accountId, id, packId)
-+          : rpc.moveSticker(accountId, id, packId)
++  /** What a drop at `t` does, as the label shown there: '' for a reorder
++   * (the insertion line says it all), null where a drop does nothing. */
++  const dropLabel = (
++    dragged: Dragged,
++    t: Target,
++    copy: boolean
++  ): string | null => {
++    if (t.packId === 'new') return tx('sticker_packs_drop_new')
++    const name = packs?.find(p => p.id === t.packId)?.name ?? ''
++    if (dragged === 'files') return tx('sticker_packs_drop_add', name)
++    if (dragged.packId != null) return dragged.packId === t.packId ? null : ''
++    if (dragged.stickerId != null && dragged.fromPack === t.packId) {
++      // its own pack: only a reorder, never a move or Ctrl-copy duplicate
++      return t.stickerId != null && t.stickerId !== dragged.stickerId
++        ? ''
++        : null
++    }
++    if (dragged.stickerId != null) {
++      return tx(
++        copy ? 'sticker_packs_drop_copy' : 'sticker_packs_drop_move',
++        name
 +      )
-+    } else if (data.msgId != null) {
-+      const id = data.msgId
-+      run(() => rpc.addStickerFromMessage(accountId, packId, id))
 +    }
++    return tx('sticker_packs_drop_add', name)
 +  }
 +
-+  /** Images (or a pack zip) dropped in from another app. */
-+  const dropFiles = async (files: File[], packId: number) => {
-+    const api = stickersApi()
-+    if (!api) return
-+    let failed = 0
-+    for (const file of files) {
-+      let path: string | null = null
-+      try {
-+        path = await api.stage(file)
-+        if (/\.zip$/i.test(file.name)) {
-+          await importStickerZip(tx, path, file.name)
-+        } else {
-+          await rpc.addStickerFromFile(accountId, packId, path, file.name)
-+        }
-+      } catch {
-+        failed++
-+      } finally {
-+        if (path) await runtime.removeTempFile(path).catch(() => {})
++  /** A sticker or pack dropped at `t` (dropLabel said it does something). */
++  const dropData = async (data: DragData, t: Target, copy: boolean) => {
++    const all = packs ?? []
++    if (data.packId != null) {
++      if (t.packId !== 'new') {
++        reorderPacks(
++          placeId(
++            all.map(p => p.id),
++            data.packId,
++            t.packId,
++            t.side
++          )
++        )
 +      }
++      return
 +    }
-+    if (failed > 0) {
-+      window.__userFeedback({
-+        type: 'error',
-+        text: tx('sticker_packs_files_skipped', String(failed)),
-+      })
-+    }
-+    refresh()
++    const name =
++      t.packId === 'new' ? await askName(tx('sticker_packs_new')) : null
++    if (t.packId === 'new' && !name) return
++    run(async () => {
++      const packId =
++        t.packId === 'new'
++          ? await rpc.createStickerPack(accountId, name!)
++          : t.packId
++      let id: number
++      if (data.stickerId != null && data.fromPack === packId) {
++        id = data.stickerId
++      } else if (data.stickerId != null) {
++        // ponytail: copy + remove is what the core's moveSticker does, but
++        // this way the new entry's id is known, to put it in place
++        id = await rpc.copySticker(accountId, data.stickerId, packId)
++        if (!copy) await rpc.removeSticker(accountId, data.stickerId)
++      } else {
++        id = await rpc.addStickerFromMessage(accountId, packId, data.msgId!)
++      }
++      const stickers = all.find(p => p.id === packId)?.stickers
++      if (t.stickerId == null || !stickers) return
++      const order = placeId(
++        stickers.map(s => s.id),
++        id,
++        t.stickerId,
++        t.side
++      )
++      if (order) await rpc.reorderStickers(accountId, packId, order)
++    })
 +  }
 +
-+  const onDrop = (ev: React.DragEvent, pack: Pack) => {
++  const endDrag = () => {
++    dragRef.current = null
++    setDragging(null)
++    setDrop(null)
++  }
++
++  /** what an HTML5 drag carries: our own drag, or files from another app */
++  const draggedBy = (ev: React.DragEvent): Dragged | null =>
++    dragRef.current ??
++    (ev.dataTransfer.types.includes('Files') ? 'files' : null)
++
++  const onDragOver = (ev: React.DragEvent) => {
++    const dragged = draggedBy(ev)
++    if (!dragged) return
++    ev.preventDefault()
++    setDragging(d => d ?? dragged) // files: show the new pack zone
++    const copy = ev.ctrlKey || ev.altKey
++    const t = busy
++      ? null
++      : targetAt(ev.target as Element, ev.clientX, ev.clientY, dragged)
++    const label = t && dropLabel(dragged, t, copy)
++    ev.dataTransfer.dropEffect =
++      label == null
++        ? 'none'
++        : copy || dragged === 'files' || dragged.msgId != null
++          ? 'copy'
++          : 'move'
++    setDrop(t && label != null ? { target: t, label } : null)
++  }
++
++  // A drag over a child leaves its parent first; only leaving the whole list
++  // ends the highlight, so it doesn't flicker.
++  const onDragLeave = (ev: React.DragEvent) => {
++    if (ev.currentTarget.contains(ev.relatedTarget as Node | null)) return
++    setDrop(null)
++    if (!dragRef.current) setDragging(null)
++  }
++
++  const onDrop = (ev: React.DragEvent) => {
 +    ev.preventDefault()
 +    // the runtime's chat drop handler must not take files meant for a pack
 +    ev.stopPropagation()
-+    setDropTarget(null)
-+    const data = ev.dataTransfer.getData('application/x-slothful-sticker')
-+    if (data) {
-+      // copy with Ctrl/Alt held, like a file manager
-+      dropSticker(JSON.parse(data), pack.id, ev.ctrlKey || ev.altKey)
-+    } else if (ev.dataTransfer.files.length > 0) {
-+      dropFiles([...ev.dataTransfer.files], pack.id)
-+    }
++    const dragged = draggedBy(ev)
++    // copy with Ctrl/Alt held, like a file manager
++    const copy = ev.ctrlKey || ev.altKey
++    const t =
++      dragged && targetAt(ev.target as Element, ev.clientX, ev.clientY, dragged)
++    endDrag()
++    if (!dragged || !t || busy || dropLabel(dragged, t, copy) == null) return
++    if (dragged === 'files') dropFiles([...ev.dataTransfer.files], t.packId)
++    else dropData(dragged, t, copy)
 +  }
 +
-+  const dragData = (data: DragData) => (ev: React.DragEvent) => {
++  const dragStart = (data: DragData) => (ev: React.DragEvent) => {
 +    ev.dataTransfer.setData(
 +      'application/x-slothful-sticker',
 +      JSON.stringify(data)
 +    )
 +    ev.dataTransfer.effectAllowed = 'copyMove'
++    if (data.packId != null) {
++      const section = (ev.target as Element).closest('section')
++      if (section) ev.dataTransfer.setDragImage(section, 24, 16)
++    }
++    dragRef.current = data
++    // the DOM must not change during dragstart, Chromium cancels the drag
++    setTimeout(() => dragRef.current === data && setDragging(data))
 +  }
 +
 +  /**
 +   * HTML5 drag and drop never starts from a touch, so on touch screens a
-+   * sticker is picked up by resting a finger on it, then dragged onto a pack.
-+   * A finger that moves right away scrolls; one that stays put gets the
-+   * context menu, which also ends the drag.
++   * sticker (or a pack by its handle) is picked up by resting a finger on it,
++   * then dragged. A finger that moves right away scrolls; one that stays put
++   * gets the context menu, which also ends the drag. Near the top or bottom
++   * edge the list scrolls, faster the closer the finger gets.
 +   */
 +  const touchDragStart =
-+    (data: DragData, path: string) => (ev: React.TouchEvent) => {
++    (data: DragData, ghost: { path?: string; label?: string }) =>
++    (ev: React.TouchEvent) => {
 +      const touch = ev.touches[0]
-+      if (ev.touches.length !== 1 || !touch) return
++      if (ev.touches.length !== 1 || !touch || busy) return
++      const scroller = bodyRef.current?.closest('main')
 +      const start = { x: touch.clientX, y: touch.clientY }
 +      let pos: { x: number; y: number } | null = null
++      let frame = 0
++      const hover = () => {
++        if (!pos) return null
++        const el = document.elementFromPoint(pos.x, pos.y)
++        const t = targetAt(el, pos.x, pos.y, data)
++        const label = t && dropLabel(data, t, false)
++        setDrop(t && label != null ? { target: t, label } : null)
++        return label != null ? t : null
++      }
++      const autoScroll = () => {
++        frame = requestAnimationFrame(autoScroll)
++        if (!pos || !scroller) return
++        const r = scroller.getBoundingClientRect()
++        const over =
++          pos.y < r.top + EDGE_PX
++            ? pos.y - r.top - EDGE_PX
++            : pos.y > r.bottom - EDGE_PX
++              ? pos.y - r.bottom + EDGE_PX
++              : 0
++        if (!over) return
++        // up to EDGE_PX / 4 = 15px a frame, right at (or past) the edge
++        scroller.scrollTop += Math.max(-EDGE_PX, Math.min(EDGE_PX, over)) / 4
++        hover() // the list moved under the finger
++      }
 +      const arm = setTimeout(() => {
 +        pos = start
-+        setTouchDrag({ path, ...start })
++        setTouchDrag({ ...ghost, ...start })
++        setDragging(data)
++        frame = requestAnimationFrame(autoScroll)
 +      }, TOUCH_ARM_MS)
 +      const end = () => {
 +        endTouchDrag.current = null
 +        clearTimeout(arm)
++        cancelAnimationFrame(frame)
 +        document.removeEventListener('touchmove', move)
 +        document.removeEventListener('touchend', up)
 +        document.removeEventListener('touchcancel', end)
 +        document.removeEventListener('contextmenu', end, true)
 +        setTouchDrag(null)
-+        setDropTarget(null)
++        endDrag()
 +      }
 +      const move = (e: TouchEvent) => {
 +        const t = e.touches[0]
@@ -685,8 +1180,8 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +        }
 +        e.preventDefault() // dragging, so don't scroll
 +        pos = { x: t.clientX, y: t.clientY }
-+        setTouchDrag({ path, ...pos })
-+        setDropTarget(packAt(pos.x, pos.y))
++        setTouchDrag({ ...ghost, ...pos })
++        hover()
 +      }
 +      const up = (e: TouchEvent) => {
 +        if (
@@ -694,8 +1189,8 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +          Math.hypot(pos.x - start.x, pos.y - start.y) > TOUCH_SLOP_PX
 +        ) {
 +          e.preventDefault() // no click on the sticker
-+          const to = packAt(pos.x, pos.y)
-+          if (to != null) dropSticker(data, to, false)
++          const t = hover()
++          if (t) dropData(data, t, false)
 +        }
 +        end()
 +      }
@@ -705,6 +1200,26 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +      document.addEventListener('contextmenu', end, true)
 +      endTouchDrag.current = end
 +    }
++
++  /** a section title that collapses and expands it */
++  const sectionToggle = (key: string, title: string) => (
++    <button
++      type='button'
++      className={styles.sectionToggle}
++      aria-expanded={!collapsed.has(key)}
++      onClick={() => toggleCollapsed(key)}
++    >
++      <span className={styles.chevron} aria-hidden>
++        ▾
++      </span>
++      <span className={styles.packName}>{title}</span>
++    </button>
++  )
++
++  const nStickers = (n: number) =>
++    tx('sticker_packs_n_stickers', String(n), { quantity: n })
++  const dropAt = (packId: number) =>
++    drop?.target.packId === packId ? drop : null
 +
 +  return (
 +    <Dialog
@@ -720,203 +1235,329 @@ index 0000000000000000000000000000000000000000..1be94ece844c46671c80a5c42ec83af6
 +          style={{ left: touchDrag.x, top: touchDrag.y }}
 +          aria-hidden
 +        >
-+          <StickerThumb path={touchDrag.path} size={THUMB} />
++          {touchDrag.path ? (
++            <StickerThumb path={touchDrag.path} size={THUMB} />
++          ) : (
++            <span className={styles.dropLabel}>{touchDrag.label}</span>
++          )}
 +        </div>
 +      )}
 +      <DialogBody>
-+        <div className={styles.toolbar}>
-+          <button type='button' className={styles.toolButton} onClick={newPack}>
-+            {tx('sticker_packs_new')}
-+          </button>
-+          {stickersApi() && (
++        <div
++          ref={bodyRef}
++          className={styles.dropArea}
++          onDragOver={onDragOver}
++          onDragLeave={onDragLeave}
++          onDrop={onDrop}
++          onDragEnd={endDrag}
++        >
++          <div className={styles.toolbar}>
 +            <button
 +              type='button'
 +              className={styles.toolButton}
-+              onClick={importZip}
++              onClick={newPack}
 +            >
-+              {tx('sticker_packs_import_zip')}
++              {tx('sticker_packs_new') + '…'}
 +            </button>
-+          )}
-+        </div>
-+
-+        {packs.map(pack => (
-+          <section
-+            key={pack.id}
-+            className={classNames(styles.pack, {
-+              [styles.dropTarget]: dropTarget === pack.id,
-+            })}
-+            onDragOver={ev => {
-+              ev.preventDefault()
-+              setDropTarget(pack.id)
-+            }}
-+            onDragLeave={() => setDropTarget(null)}
-+            onDrop={ev => onDrop(ev, pack)}
-+            data-pack-id={pack.id}
-+            data-testid='sticker-pack'
-+          >
-+            <div className={styles.packHeader}>
-+              <span className={styles.packName}>{pack.name}</span>
-+              <span className={styles.packCount}>{pack.stickers.length}</span>
++            {stickersApi() && (
 +              <button
 +                type='button'
 +                className={styles.toolButton}
-+                onClick={() => addImages(pack)}
++                onClick={importZip}
++                disabled={busy != null}
 +              >
-+                {tx('sticker_packs_add_images')}
++                {tx('sticker_packs_import_zip')}
 +              </button>
-+              <button
-+                type='button'
-+                className={styles.moreButton}
-+                aria-label={tx('menu_more_options')}
-+                aria-haspopup='menu'
-+                onClick={ev => packMenu(ev, pack)}
-+              >
-+                ⋯
-+              </button>
-+            </div>
-+            <div className={styles.grid}>
-+              {pack.stickers.length === 0 && (
-+                <div className={styles.hint}>{tx('sticker_packs_empty')}</div>
-+              )}
-+              {pack.stickers.map(sticker => (
-+                <button
-+                  type='button'
-+                  key={sticker.id}
-+                  className={styles.sticker}
-+                  draggable
-+                  onDragStart={dragData({ stickerId: sticker.id })}
-+                  onTouchStart={touchDragStart(
-+                    { stickerId: sticker.id },
-+                    sticker.path
-+                  )}
-+                  onClick={ev => stickerMenu(ev, pack, sticker)}
-+                  onContextMenu={ev => stickerMenu(ev, pack, sticker)}
-+                  aria-haspopup='menu'
-+                  aria-label={[tx('sticker'), ...sticker.emojis].join(' ')}
-+                >
-+                  <StickerThumb path={sticker.path} size={THUMB} />
-+                  {sticker.emojis.length > 0 && (
-+                    <span className={styles.emojiBadge} aria-hidden>
-+                      {sticker.emojis.slice(0, 3).join('')}
-+                      {sticker.emojis.length > 3 && '…'}
-+                    </span>
-+                  )}
-+                </button>
-+              ))}
-+            </div>
-+          </section>
-+        ))}
-+
-+        {recent.length > 0 && (
-+          <section className={styles.pack}>
-+            <div className={styles.packHeader}>
-+              <span className={styles.packName}>
-+                {tx('sticker_packs_recent')}
++            )}
++            {busy && (
++              <span className={styles.busy} role='status'>
++                <Spinner size={20} />
++                {tx('sticker_packs_adding')}
++                {busy.total > 0 && ` ${busy.done} / ${busy.total}`}
 +              </span>
-+            </div>
-+            <div className={styles.hint}>{tx('sticker_packs_recent_hint')}</div>
-+            <div className={classNames(styles.grid, styles.recent)}>
-+              {recent.map(msg => (
-+                <button
-+                  type='button'
-+                  key={msg.id}
-+                  className={styles.sticker}
-+                  draggable
-+                  onDragStart={dragData({ msgId: msg.id })}
-+                  onTouchStart={touchDragStart({ msgId: msg.id }, msg.file!)}
-+                  onClick={ev => recentMenu(ev, msg)}
-+                  onContextMenu={ev => recentMenu(ev, msg)}
-+                  aria-haspopup='menu'
-+                  aria-label={tx('sticker')}
-+                >
-+                  <StickerThumb path={msg.file!} size={THUMB} />
-+                </button>
-+              ))}
-+            </div>
-+          </section>
-+        )}
++            )}
++          </div>
 +
-+        {others.length > 0 && (
-+          <section className={styles.pack}>
-+            <div className={styles.packHeader}>
-+              <span className={styles.packName}>
-+                {tx('sticker_packs_from_profiles')}
-+              </span>
-+            </div>
-+            {others.map(profile =>
-+              profile.packs.map(pack => (
-+                <div
-+                  key={`${profile.id}-${pack.id}`}
-+                  className={styles.otherPack}
-+                >
-+                  <div className={styles.otherPreview}>
-+                    {pack.stickers.slice(0, 4).map(s => (
-+                      <StickerThumb key={s.id} path={s.path} size={32} />
++          {recent.length > 0 && (
++            <section className={styles.pack}>
++              <div className={styles.packHeader}>
++                {sectionToggle('recent', tx('sticker_packs_recent'))}
++              </div>
++              {!collapsed.has('recent') && (
++                <>
++                  <div className={styles.hint}>
++                    {tx('sticker_packs_recent_hint')}
++                  </div>
++                  <div className={classNames(styles.grid, styles.recent)}>
++                    {recent.map(msg => (
++                      <button
++                        type='button'
++                        key={msg.id}
++                        className={styles.sticker}
++                        draggable
++                        onDragStart={dragStart({ msgId: msg.id })}
++                        onTouchStart={touchDragStart(
++                          { msgId: msg.id },
++                          { path: msg.file! }
++                        )}
++                        onClick={ev => recentMenu(ev, msg)}
++                        onContextMenu={ev => recentMenu(ev, msg)}
++                        aria-haspopup='menu'
++                        aria-label={tx('sticker')}
++                      >
++                        <StickerThumb path={msg.file!} size={THUMB} />
++                      </button>
 +                    ))}
 +                  </div>
-+                  <div className={styles.otherText}>
-+                    <div className={styles.packName}>{pack.name}</div>
-+                    <div className={styles.packCount}>
-+                      {profile.name} ·{' '}
-+                      {tx(
-+                        'sticker_packs_n_stickers',
-+                        String(pack.stickers.length)
-+                      )}
-+                    </div>
++                </>
++              )}
++            </section>
++          )}
++
++          {others.length > 0 && (
++            <section className={styles.pack}>
++              <div className={styles.packHeader}>
++                {sectionToggle('others', tx('sticker_packs_from_profiles'))}
++              </div>
++              {!collapsed.has('others') &&
++                others.map(profile =>
++                  profile.packs.map(pack => {
++                    const key = `${profile.id}-${pack.id}`
++                    const open = expandedOther === key
++                    return (
++                      <div key={key}>
++                        <div className={styles.otherPack}>
++                          <button
++                            type='button'
++                            className={styles.otherPreview}
++                            aria-expanded={open}
++                            aria-label={`${tx('sticker_packs_view')}: ${pack.name}`}
++                            onClick={() => setExpandedOther(open ? null : key)}
++                          >
++                            {pack.stickers.slice(0, 4).map(s => (
++                              <StickerThumb
++                                key={s.id}
++                                path={s.path}
++                                size={32}
++                              />
++                            ))}
++                          </button>
++                          <div className={styles.otherText}>
++                            <div className={styles.packName}>{pack.name}</div>
++                            <div className={styles.packCount}>
++                              {profile.name} · {nStickers(pack.stickers.length)}
++                            </div>
++                          </div>
++                          {/* same name-only "already there" check as the
++                              chat's pack card (ponytail note there) */}
++                          {packs?.some(p => p.name === pack.name) ? (
++                            <span className={styles.packCount}>
++                              {tx('sticker_packs_added')}
++                            </span>
++                          ) : (
++                            <button
++                              type='button'
++                              className={styles.toolButton}
++                              disabled={busy != null}
++                              onClick={() =>
++                                withBusy(async () => {
++                                  await rpc.copyStickerPackFromAccount(
++                                    accountId,
++                                    profile.id,
++                                    pack.id
++                                  )
++                                  window.__userFeedback({
++                                    type: 'success',
++                                    text: tx(
++                                      'sticker_packs_imported',
++                                      pack.name
++                                    ),
++                                  })
++                                })
++                              }
++                            >
++                              {tx('sticker_packs_import')}
++                            </button>
++                          )}
++                        </div>
++                        {open && (
++                          <div className={styles.otherStickers}>
++                            {pack.stickers.map(s => (
++                              <StickerThumb
++                                key={s.id}
++                                path={s.path}
++                                size={48}
++                              />
++                            ))}
++                          </div>
++                        )}
++                      </div>
++                    )
++                  })
++                )}
++            </section>
++          )}
++
++          {packs == null ? (
++            <div className={styles.loading}>
++              <Spinner size={32} />
++            </div>
++          ) : (
++            packs.length === 0 && (
++              <div className={styles.hint}>{tx('sticker_packs_no_packs')}</div>
++            )
++          )}
++
++          {packs?.map(pack => {
++            const here = dropAt(pack.id)
++            const packDrag = isPackDrag(dragging)
++            const isCollapsed = collapsed.has(`${accountId}:${pack.id}`)
++            return (
++              <section
++                key={pack.id}
++                className={classNames(styles.pack, {
++                  [styles.dropTarget]: here?.label,
++                  [styles.insertBefore]:
++                    packDrag && here?.target.side === 'before',
++                  [styles.insertAfter]:
++                    packDrag && here?.target.side === 'after',
++                  [styles.collapsed]: isCollapsed,
++                })}
++                data-pack-id={pack.id}
++                data-testid='sticker-pack'
++              >
++                {here?.label && (
++                  <div className={styles.dropLabel} aria-hidden>
++                    {here.label}
 +                  </div>
-+                  {/* same name-only "already there" check as the chat's
-+                      pack card (ponytail note there) */}
-+                  {packs.some(p => p.name === pack.name) ? (
-+                    <span className={styles.packCount}>
-+                      {tx('sticker_packs_added')}
-+                    </span>
-+                  ) : (
-+                    <button
-+                      type='button'
-+                      className={styles.toolButton}
-+                      onClick={() =>
-+                        run(() =>
-+                          rpc.copyStickerPackFromAccount(
-+                            accountId,
-+                            profile.id,
-+                            pack.id
-+                          )
-+                        )
-+                      }
-+                    >
-+                      {tx('sticker_packs_import')}
-+                    </button>
-+                  )}
++                )}
++                <div className={styles.packHeader}>
++                  <span
++                    className={styles.handle}
++                    role='img'
++                    aria-label={tx('sticker_packs_reorder')}
++                    title={tx('sticker_packs_reorder')}
++                    draggable
++                    onDragStart={dragStart({ packId: pack.id })}
++                    onTouchStart={touchDragStart(
++                      { packId: pack.id },
++                      { label: pack.name }
++                    )}
++                  >
++                    ⠿
++                  </span>
++                  {sectionToggle(`${accountId}:${pack.id}`, pack.name)}
++                  <span className={styles.packCount}>
++                    {nStickers(pack.stickers.length)}
++                  </span>
++                  <button
++                    type='button'
++                    className={styles.toolButton}
++                    disabled={busy != null}
++                    onClick={() => addImages(pack)}
++                  >
++                    {tx('sticker_packs_add_images')}
++                  </button>
++                  <button
++                    type='button'
++                    className={styles.moreButton}
++                    aria-label={tx('menu_more_options')}
++                    aria-haspopup='menu'
++                    onClick={ev => packMenu(ev, pack)}
++                  >
++                    ⋯
++                  </button>
 +                </div>
-+              ))
-+            )}
-+          </section>
-+        )}
++                <div className={styles.grid}>
++                  {pack.stickers.length === 0 && (
++                    <div className={styles.hint}>
++                      {tx('sticker_packs_empty')}
++                    </div>
++                  )}
++                  {pack.stickers.map(sticker => {
++                    const line =
++                      !packDrag && here?.target.stickerId === sticker.id
++                        ? here.target.side
++                        : null
++                    const data = { stickerId: sticker.id, fromPack: pack.id }
++                    return (
++                      <button
++                        type='button'
++                        key={sticker.id}
++                        className={classNames(styles.sticker, {
++                          [styles.insertBefore]: line === 'before',
++                          [styles.insertAfter]: line === 'after',
++                        })}
++                        data-sticker-id={sticker.id}
++                        draggable
++                        onDragStart={dragStart(data)}
++                        onTouchStart={touchDragStart(data, {
++                          path: sticker.path,
++                        })}
++                        onClick={ev => stickerMenu(ev, pack, sticker)}
++                        onContextMenu={ev => stickerMenu(ev, pack, sticker)}
++                        aria-haspopup='menu'
++                        aria-label={[tx('sticker'), ...sticker.emojis].join(
++                          ' '
++                        )}
++                      >
++                        <StickerThumb path={sticker.path} size={THUMB} />
++                        {sticker.emojis.length > 0 && (
++                          <span className={styles.emojiBadge} aria-hidden>
++                            {sticker.emojis.slice(0, 3).join('')}
++                            {sticker.emojis.length > 3 && '…'}
++                          </span>
++                        )}
++                      </button>
++                    )
++                  })}
++                </div>
++              </section>
++            )
++          })}
++
++          {dragging && !isPackDrag(dragging) && (
++            <div
++              data-new-pack
++              className={classNames(styles.newPackZone, {
++                [styles.dropTarget]: drop?.target.packId === 'new',
++              })}
++            >
++              {tx('sticker_packs_drop_new')}
++            </div>
++          )}
++        </div>
 +      </DialogBody>
 +    </Dialog>
 +  )
 +}
 diff --git a/packages/frontend/src/components/StickerPacks/index.tsx b/packages/frontend/src/components/StickerPacks/index.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..b6f857b5f28393939d14b8b7ad5f6057b8b80c21
+index 0000000000000000000000000000000000000000..ddee6954b59a4241dc012cb6236419bb0116284b
 --- /dev/null
 +++ b/packages/frontend/src/components/StickerPacks/index.tsx
-@@ -0,0 +1,412 @@
+@@ -0,0 +1,571 @@
 +import React, { useEffect, useRef, useState } from 'react'
 +import classNames from 'classnames'
 +
 +import { runtime } from '@deltachat-desktop/runtime-interface'
 +import { Type } from '../../backend-com'
-+import { rpcStickers } from '../../backend/stickerPacks'
++import { rpcStickers, type StickerObject } from '../../backend/stickerPacks'
 +import { selectedAccountId } from '../../ScreenController'
 +import LottieSticker from '../attachment/LottieSticker'
 +import Dialog, {
 +  DialogBody,
++  DialogContent,
 +  DialogFooter,
 +  DialogHeader,
 +  FooterActionButton,
 +  FooterActions,
++  OkCancelFooterAction,
 +} from '../Dialog'
++import EmojiPicker from '../EmojiPicker'
++import Spinner from '../Spinner'
++// circular (ManageStickers imports this file), fine: only used at render time
++import ManageStickersDialog from './ManageStickers'
 +import useDialog from '../../hooks/dialog/useDialog'
 +import useTranslationFunction from '../../hooks/useTranslationFunction'
 +
@@ -940,6 +1581,11 @@ index 0000000000000000000000000000000000000000..b6f857b5f28393939d14b8b7ad5f6057
 +  path?: string
 +}
 +type FullPreview = { name: string; stickers: PreviewSticker[] }
++export type ImportOptions = {
++  /** add the zip's stickers to this pack instead of making a new one */
++  intoPackId?: number
++  onProgress?: (done: number, total: number) => void
++}
 +type StickersApi = {
 +  inspect(
 +    path: string,
@@ -952,7 +1598,8 @@ index 0000000000000000000000000000000000000000..b6f857b5f28393939d14b8b7ad5f6057
 +  importZip(
 +    accountId: number,
 +    path: string,
-+    zipName: string
++    zipName: string,
++    opts?: ImportOptions
 +  ): Promise<{ packId: number; name: string; added: number; skipped: number }>
 +  exportPack(accountId: number, packId: number): Promise<void>
 +  /** copies a dropped File to a temp path the core can read */
@@ -965,6 +1612,16 @@ index 0000000000000000000000000000000000000000..b6f857b5f28393939d14b8b7ad5f6057
 +
 +export const isZipFile = (name: string | null | undefined) =>
 +  /\.zip$/i.test(name ?? '')
++
++const packListeners = new Set<() => void>()
++/** Calls `listener` whenever sticker packs were changed anywhere in the app
++ * (imports, Manage Stickers edits); returns the unsubscribe function. */
++export function onStickerPacksChanged(listener: () => void): () => void {
++  packListeners.add(listener)
++  return () => packListeners.delete(listener)
++}
++/** Tells every onStickerPacksChanged listener to reload. */
++export const stickerPacksChanged = () => packListeners.forEach(l => l())
 +
 +/** Shows a failed sticker action to the user. */
 +export const reportStickerError = (error: unknown) =>
@@ -988,27 +1645,36 @@ index 0000000000000000000000000000000000000000..b6f857b5f28393939d14b8b7ad5f6057
 +export async function importStickerZip(
 +  tx: ReturnType<typeof useTranslationFunction>,
 +  path: string,
-+  zipName: string
++  zipName: string,
++  opts?: ImportOptions & { intoPackName?: string }
 +): Promise<number | null> {
 +  const api = stickersApi()
 +  if (!api) return null
 +  try {
-+    const result = await api.importZip(selectedAccountId(), path, zipName)
++    const result = await api.importZip(selectedAccountId(), path, zipName, opts)
 +    window.__userFeedback({
 +      type: 'success',
 +      text:
-+        result.skipped > 0
-+          ? tx('sticker_packs_imported_skipped', [
-+              result.name,
-+              String(result.added),
-+              String(result.skipped),
-+            ])
-+          : tx('sticker_packs_imported', result.name),
++        opts?.intoPackName != null
++          ? tx(
++              'sticker_packs_imported_into',
++              [opts.intoPackName, String(result.added)],
++              { quantity: result.added }
++            )
++          : result.skipped > 0
++            ? tx('sticker_packs_imported_skipped', [
++                result.name,
++                String(result.added),
++                String(result.skipped),
++              ])
++            : tx('sticker_packs_imported', result.name),
 +    })
 +    return result.packId
 +  } catch (error) {
 +    window.__userFeedback({ type: 'error', text: stickerZipError(tx, error) })
 +    return null
++  } finally {
++    stickerPacksChanged()
 +  }
 +}
 +
@@ -1077,15 +1743,18 @@ index 0000000000000000000000000000000000000000..b6f857b5f28393939d14b8b7ad5f6057
 +  useEffect(() => {
 +    if (!pack) return
 +    // "Added" when a pack of that name is already installed. Not the count:
-+    // a pack with skipped files is installed with fewer stickers.
++    // a pack with skipped files is installed with fewer stickers. Checked
++    // again whenever packs change (an import from the message menu, a pack
++    // deleted in Manage Stickers).
 +    // ponytail: name only, so a different pack with the same name also reads
 +    // as added (the inspector still opens); compare contents if that bites.
-+    rpcStickers
-+      .getStickerPacks(selectedAccountId())
-+      .then(packs => {
-+        if (packs.some(p => p.name === pack.name)) setAdded(true)
-+      })
-+      .catch(() => {})
++    const check = () =>
++      rpcStickers
++        .getStickerPacks(selectedAccountId())
++        .then(packs => setAdded(packs.some(p => p.name === pack.name)))
++        .catch(() => {})
++    check()
++    return onStickerPacksChanged(check)
 +  }, [pack])
 +
 +  if (!pack) {
@@ -1099,7 +1768,6 @@ index 0000000000000000000000000000000000000000..b6f857b5f28393939d14b8b7ad5f6057
 +      zipName: message.fileName ?? '',
 +      name: pack.name,
 +      added,
-+      onAdded: () => setAdded(true),
 +    })
 +  }
 +
@@ -1107,12 +1775,14 @@ index 0000000000000000000000000000000000000000..b6f857b5f28393939d14b8b7ad5f6057
 +    <div className={styles.zipCard} data-testid='sticker-pack-card'>
 +      {/* the zip itself stays reachable through the message menu
 +          (Open / Export Attachment) */}
++      {/* a second way in for the mouse; the View Pack button below is the
++          one for keyboards and screen readers */}
 +      <button
 +        type='button'
 +        className={styles.zipCardGrid}
 +        onClick={openInspector}
-+        tabIndex={tabindexForInteractiveContents}
-+        aria-label={tx('sticker_packs_view')}
++        tabIndex={-1}
++        aria-hidden
 +        title={message.fileName ?? undefined}
 +      >
 +        {pack.previews.map((url, i) =>
@@ -1128,18 +1798,26 @@ index 0000000000000000000000000000000000000000..b6f857b5f28393939d14b8b7ad5f6057
 +      <div className={styles.zipCardText}>
 +        <div className={styles.zipCardName}>{pack.name}</div>
 +        <div className={styles.zipCardCount}>
-+          {tx('sticker_packs_n_stickers', String(pack.count))}
++          {tx('sticker_packs_n_stickers', String(pack.count), {
++            quantity: pack.count,
++          })}
 +        </div>
 +        <button
 +          type='button'
 +          className={classNames(styles.zipCardButton, {
 +            [styles.added]: added,
 +          })}
-+          disabled={added}
-+          onClick={openInspector}
++          onClick={
++            added
++              ? ev => {
++                  ev.stopPropagation()
++                  openDialog(ManageStickersDialog)
++                }
++              : openInspector
++          }
 +          tabIndex={tabindexForInteractiveContents}
 +        >
-+          {added ? tx('sticker_packs_added') : tx('sticker_packs_add_pack')}
++          {added ? tx('sticker_packs_added_manage') : tx('sticker_packs_view')}
 +        </button>
 +      </div>
 +    </div>
@@ -1147,10 +1825,13 @@ index 0000000000000000000000000000000000000000..b6f857b5f28393939d14b8b7ad5f6057
 +}
 +
 +const BIG = 240
++/** a horizontal swipe this long on the pinned preview flips to a neighbour */
++const SWIPE_PX = 40
 +
 +/**
 + * The whole pack of a received zip, before adding it: every sticker with its
-+ * emojis; hovering (mouse) or clicking/Enter shows one big.
++ * emojis; hovering (mouse) or clicking/Enter shows one big, ←/→ or a swipe
++ * then steps through them.
 + */
 +function StickerPackInspector({
 +  onClose,
@@ -1158,20 +1839,21 @@ index 0000000000000000000000000000000000000000..b6f857b5f28393939d14b8b7ad5f6057
 +  zipName,
 +  name,
 +  added: wasAdded,
-+  onAdded,
 +}: DialogProps & {
 +  path: string
 +  zipName: string
 +  name: string
 +  added: boolean
-+  onAdded: () => void
 +}) {
 +  const tx = useTranslationFunction()
++  const { openDialog } = useDialog()
 +  const [preview, setPreview] = useState<FullPreview | null>(null)
-+  const [importing, setImporting] = useState(false)
++  const [progress, setProgress] = useState<[number, number] | null>(null)
 +  const [hovered, setHovered] = useState<number | null>(null)
 +  const [pinned, setPinned] = useState<number | null>(null)
++  const swipeFrom = useRef<number | null>(null)
 +  const shown = pinned ?? hovered
++  const count = preview?.stickers.length ?? 0
 +
 +  useEffect(() => {
 +    const api = stickersApi()
@@ -1198,24 +1880,32 @@ index 0000000000000000000000000000000000000000..b6f857b5f28393939d14b8b7ad5f6057
 +    }
 +  }, [path, zipName, tx, onClose])
 +
++  /** steps the pinned preview by `delta`, wrapping around */
++  const step = (delta: number) =>
++    setPinned(p => (p == null || !count ? p : (p + delta + count) % count))
++
 +  useEffect(() => {
 +    if (shown == null) return
 +    const onKey = (ev: KeyboardEvent) => {
-+      if (ev.key !== 'Escape') return
-+      setPinned(null)
-+      setHovered(null)
++      if (ev.key === 'Escape') {
++        setPinned(null)
++        setHovered(null)
++      } else if (pinned != null && /^Arrow(Left|Right)$/.test(ev.key)) {
++        ev.preventDefault()
++        step(ev.key === 'ArrowLeft' ? -1 : 1)
++      }
 +    }
 +    window.addEventListener('keydown', onKey)
 +    return () => window.removeEventListener('keydown', onKey)
-+  }, [shown])
++  })
 +
 +  const onAdd = async () => {
-+    setImporting(true)
-+    const id = await importStickerZip(tx, path, zipName)
-+    setImporting(false)
-+    if (id == null) return
-+    onAdded()
-+    onClose()
++    setProgress([0, count])
++    const id = await importStickerZip(tx, path, zipName, {
++      onProgress: (done, total) => setProgress([done, total]),
++    })
++    setProgress(null)
++    if (id != null) onClose()
 +  }
 +
 +  const thumb = (s: PreviewSticker, size: number) =>
@@ -1245,7 +1935,9 @@ index 0000000000000000000000000000000000000000..b6f857b5f28393939d14b8b7ad5f6057
 +      <DialogBody>
 +        <div className={styles.inspectCount}>
 +          {preview
-+            ? tx('sticker_packs_n_stickers', String(preview.stickers.length))
++            ? tx('sticker_packs_n_stickers', String(count), {
++                quantity: count,
++              })
 +            : '…'}
 +        </div>
 +        {/* a click beside the stickers closes the big preview */}
@@ -1285,7 +1977,14 @@ index 0000000000000000000000000000000000000000..b6f857b5f28393939d14b8b7ad5f6057
 +              [styles.pinned]: pinned != null,
 +            })}
 +            data-testid='sticker-big-preview'
-+            onClick={() => setPinned(null)}
++            onPointerDown={ev => (swipeFrom.current = ev.clientX)}
++            onPointerUp={ev => {
++              const dx = ev.clientX - (swipeFrom.current ?? ev.clientX)
++              swipeFrom.current = null
++              // a swipe flips (to the left = next), a tap closes
++              if (Math.abs(dx) >= SWIPE_PX) step(dx < 0 ? 1 : -1)
++              else setPinned(null)
++            }}
 +          >
 +            {thumb(big, BIG)}
 +            {big.emojis.length > 0 && (
@@ -1298,35 +1997,181 @@ index 0000000000000000000000000000000000000000..b6f857b5f28393939d14b8b7ad5f6057
 +      )}
 +      <DialogFooter>
 +        <FooterActions>
-+          <FooterActionButton
-+            styling='primary'
-+            disabled={wasAdded || importing || !preview}
-+            onClick={onAdd}
-+          >
-+            {wasAdded
-+              ? tx('sticker_packs_added')
-+              : importing
-+                ? '…'
-+                : tx('sticker_packs_add_pack')}
-+          </FooterActionButton>
++          {wasAdded ? (
++            <FooterActionButton
++              styling='primary'
++              onClick={() => {
++                onClose()
++                openDialog(ManageStickersDialog)
++              }}
++            >
++              {tx('sticker_packs_added_manage')}
++            </FooterActionButton>
++          ) : (
++            <FooterActionButton
++              styling='primary'
++              disabled={progress != null || !preview}
++              onClick={onAdd}
++            >
++              {progress ? (
++                <span className={styles.busy} role='status'>
++                  <Spinner size={20} />
++                  {tx('sticker_packs_adding')} {progress[0]} / {progress[1]}
++                </span>
++              ) : (
++                tx('sticker_packs_add_pack')
++              )}
++            </FooterActionButton>
++          )}
 +        </FooterActions>
 +      </DialogFooter>
 +    </Dialog>
 +  )
 +}
++
++/** the core keeps at most this many per sticker */
++const MAX_EMOJIS = 16
++
++/**
++ * Edits the emojis a sticker stands for, which the composer's sticker
++ * suggestions match: removable chips plus a picker. Saves itself.
++ */
++export function EditEmojisDialog({
++  onClose,
++  sticker,
++  onSaved,
++}: DialogProps & { sticker: StickerObject; onSaved?: () => void }) {
++  const tx = useTranslationFunction()
++  const [emojis, setEmojis] = useState(sticker.emojis)
++  const save = async () => {
++    try {
++      await rpcStickers.setStickerEmojis(
++        selectedAccountId(),
++        sticker.id,
++        emojis
++      )
++      onClose()
++      stickerPacksChanged()
++      onSaved?.()
++    } catch (error) {
++      reportStickerError(error)
++    }
++  }
++  return (
++    <Dialog
++      onClose={onClose}
++      canOutsideClickClose={false}
++      dataTestid='edit-sticker-emojis'
++    >
++      <DialogHeader title={tx('sticker_packs_edit_emojis')} />
++      <DialogBody>
++        <DialogContent>
++          <div className={styles.hint}>{tx('sticker_packs_emojis_hint')}</div>
++          <div className={styles.hint} aria-live='polite'>
++            {tx('sticker_packs_emoji_count', [
++              String(emojis.length),
++              String(MAX_EMOJIS),
++            ])}
++          </div>
++          <div className={styles.emojiChips}>
++            {emojis.map(e => (
++              <button
++                type='button'
++                key={e}
++                className={styles.emojiChip}
++                aria-label={tx('sticker_packs_remove_emoji', e)}
++                onClick={() => setEmojis(emojis.filter(x => x !== e))}
++              >
++                {e} <span aria-hidden>✕</span>
++              </button>
++            ))}
++          </div>
++          <EmojiPicker
++            role={undefined}
++            id={undefined}
++            labelledBy={undefined}
++            onSelect={({ native }) =>
++              setEmojis(list =>
++                list.includes(native) || list.length >= MAX_EMOJIS
++                  ? list
++                  : [...list, native]
++              )
++            }
++          />
++        </DialogContent>
++      </DialogBody>
++      <OkCancelFooterAction
++        onCancel={onClose}
++        confirmLabel={tx('save')}
++        onOk={save}
++      />
++    </Dialog>
++  )
++}
+diff --git a/packages/frontend/src/components/StickerPacks/order.ts b/packages/frontend/src/components/StickerPacks/order.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..4c1c5d0d28e740bb62e7179f5544423a24e0abb3
+--- /dev/null
++++ b/packages/frontend/src/components/StickerPacks/order.ts
+@@ -0,0 +1,25 @@
++export type Side = 'before' | 'after'
++
++/**
++ * `ids` with `moved` placed before or after `target`, or last when `target`
++ * is null. `moved` need not be in `ids` yet (a sticker dragged in from
++ * another pack). Null when that changes nothing or `target` is gone, so
++ * callers skip the RPC. Packs and stickers within a pack both reorder here,
++ * from mouse drops, touch drops and the Move Up/Down menu items alike.
++ */
++export function placeId(
++  ids: number[],
++  moved: number,
++  target: number | null,
++  side: Side
++): number[] | null {
++  if (moved === target) return null
++  const rest = ids.filter(id => id !== moved)
++  let at = target == null ? rest.length : rest.indexOf(target)
++  if (at < 0) return null
++  if (target != null && side === 'after') at++
++  const placed = [...rest.slice(0, at), moved, ...rest.slice(at)]
++  const same =
++    placed.length === ids.length && placed.every((id, i) => id === ids[i])
++  return same ? null : placed
++}
 diff --git a/packages/frontend/src/components/StickerPacks/styles.module.scss b/packages/frontend/src/components/StickerPacks/styles.module.scss
 new file mode 100644
-index 0000000000000000000000000000000000000000..b2d3e6867a8a42ff91220b3dbb008c212b375c4f
+index 0000000000000000000000000000000000000000..dbae42aa0599d389f66fb3200edf4721b98e7303
 --- /dev/null
 +++ b/packages/frontend/src/components/StickerPacks/styles.module.scss
-@@ -0,0 +1,402 @@
+@@ -0,0 +1,566 @@
 +// Manage Stickers dialog
++
++// takes the drops; fills the body so empty space below the packs counts too
++.dropArea {
++  min-height: 100%;
++}
 +
 +.toolbar {
 +  display: flex;
 +  flex-wrap: wrap;
++  align-items: center;
 +  gap: 8px;
 +  padding: 12px 16px;
++}
++
++.busy {
++  display: inline-flex;
++  align-items: center;
++  gap: 8px;
++  color: var(--contactEmailColor);
++  font-size: 0.9em;
++}
++
++.loading {
++  display: flex;
++  justify-content: center;
++  padding: 24px;
 +}
 +
 +.toolButton {
@@ -1352,8 +2197,8 @@ index 0000000000000000000000000000000000000000..b2d3e6867a8a42ff91220b3dbb008c21
 +
 +.moreButton {
 +  flex-shrink: 0;
-+  width: 32px;
-+  height: 32px;
++  width: 44px;
++  height: 44px;
 +  border: none;
 +  border-radius: 50%;
 +  background: transparent;
@@ -1368,6 +2213,7 @@ index 0000000000000000000000000000000000000000..b2d3e6867a8a42ff91220b3dbb008c21
 +}
 +
 +.pack {
++  position: relative;
 +  margin: 0 8px 8px;
 +  padding: 8px;
 +  border: 2px solid transparent;
@@ -1377,6 +2223,123 @@ index 0000000000000000000000000000000000000000..b2d3e6867a8a42ff91220b3dbb008c21
 +.dropTarget {
 +  border-color: var(--colorPrimary);
 +  border-style: dashed;
++}
++
++// what a drop there does ("Move to Favorites")
++.dropLabel {
++  position: absolute;
++  z-index: 1;
++  top: -12px;
++  left: 50%;
++  transform: translateX(-50%);
++  padding: 2px 10px;
++  border-radius: 12px;
++  background: var(--buttonPrimaryBackground);
++  color: var(--buttonPrimaryText);
++  font-size: 0.85em;
++  white-space: nowrap;
++  pointer-events: none;
++}
++
++// where a reordered pack or sticker lands
++.insertBefore::before,
++.insertAfter::before {
++  content: '';
++  position: absolute;
++  border-radius: 2px;
++  background: var(--colorPrimary);
++  pointer-events: none;
++}
++
++.pack.insertBefore::before,
++.pack.insertAfter::before {
++  left: 0;
++  right: 0;
++  height: 3px;
++}
++
++.pack.insertBefore::before {
++  top: -7px;
++}
++
++.pack.insertAfter::before {
++  bottom: -7px;
++}
++
++.sticker.insertBefore::before,
++.sticker.insertAfter::before {
++  top: 4px;
++  bottom: 4px;
++  width: 3px;
++}
++
++.sticker.insertBefore::before {
++  left: -3px;
++}
++
++.sticker.insertAfter::before {
++  right: -3px;
++}
++
++.newPackZone {
++  margin: 0 8px 8px;
++  padding: 20px;
++  border: 2px dashed var(--separatorColor);
++  border-radius: 8px;
++  color: var(--contactEmailColor);
++  text-align: center;
++
++  &.dropTarget {
++    border-color: var(--colorPrimary);
++    color: var(--colorPrimary);
++  }
++}
++
++.handle {
++  flex-shrink: 0;
++  padding: 10px 4px;
++  color: var(--contactEmailColor);
++  cursor: grab;
++  -webkit-touch-callout: none;
++  user-select: none;
++}
++
++// a section's title, collapsing it
++.sectionToggle {
++  display: flex;
++  align-items: center;
++  gap: 6px;
++  min-width: 0;
++  min-height: 36px;
++  flex-grow: 1;
++  padding: 0 4px;
++  border: none;
++  border-radius: 6px;
++  background: transparent;
++  color: inherit;
++  font: inherit;
++  text-align: start;
++  cursor: pointer;
++
++  &:hover,
++  &:focus-visible {
++    background: var(--chatListItemBgHover);
++  }
++
++  &[aria-expanded='false'] .chevron {
++    transform: rotate(-90deg);
++  }
++}
++
++.chevron {
++  flex-shrink: 0;
++  transition: transform 0.15s;
++}
++
++// a collapsed pack shows one row
++.collapsed .grid {
++  flex-wrap: nowrap;
++  overflow: hidden;
 +}
 +
 +.packHeader {
@@ -1446,12 +2409,13 @@ index 0000000000000000000000000000000000000000..b2d3e6867a8a42ff91220b3dbb008c21
 +  display: flex;
 +  flex-wrap: wrap;
 +  gap: 6px;
-+  min-height: 32px;
++  min-height: 36px;
 +  padding: 8px 0;
 +}
 +
 +.emojiChip {
-+  padding: 2px 8px;
++  min-height: 36px;
++  padding: 2px 12px;
 +  border: 1px solid var(--separatorColor);
 +  border-radius: 16px;
 +  background: transparent;
@@ -1481,6 +2445,11 @@ index 0000000000000000000000000000000000000000..b2d3e6867a8a42ff91220b3dbb008c21
 +  transform: translate(-50%, -50%) scale(1.15);
 +  opacity: 0.85;
 +  pointer-events: none;
++
++  .dropLabel {
++    position: static;
++    transform: none;
++  }
 +}
 +
 +.hint {
@@ -1501,8 +2470,26 @@ index 0000000000000000000000000000000000000000..b2d3e6867a8a42ff91220b3dbb008c21
 +  grid-template-columns: repeat(2, 32px);
 +  grid-auto-rows: 32px;
 +  flex-shrink: 0;
-+  width: 64px;
-+  height: 64px;
++  width: 68px;
++  height: 68px;
++  padding: 2px;
++  border: none;
++  border-radius: 8px;
++  background: transparent;
++  cursor: pointer;
++
++  &:hover,
++  &:focus-visible,
++  &[aria-expanded='true'] {
++    background: var(--chatListItemBgHover);
++  }
++}
++
++.otherStickers {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 4px;
++  padding: 0 4px 8px;
 +}
 +
 +.otherText {
@@ -1625,6 +2612,8 @@ index 0000000000000000000000000000000000000000..b2d3e6867a8a42ff91220b3dbb008c21
 +  &.pinned {
 +    pointer-events: auto;
 +    cursor: pointer;
++    // horizontal swipes flip through the pack instead of scrolling
++    touch-action: none;
 +  }
 +
 +  img {
@@ -1723,18 +2712,59 @@ index 0000000000000000000000000000000000000000..b2d3e6867a8a42ff91220b3dbb008c21
 +  text-align: center;
 +}
 diff --git a/packages/frontend/src/components/attachment/messageAttachment.tsx b/packages/frontend/src/components/attachment/messageAttachment.tsx
-index 44fb2ad631397503c3cc78995270caf6850f0d00..dd57815a7bf2bee7091755befb0ad21fa3fc09e3 100644
+index 44fb2ad631397503c3cc78995270caf6850f0d00..b574337c628c6073abf056289b0177a75d9ac972 100644
 --- a/packages/frontend/src/components/attachment/messageAttachment.tsx
 +++ b/packages/frontend/src/components/attachment/messageAttachment.tsx
-@@ -30,6 +30,7 @@ import { useRpcFetch } from '../../hooks/useFetch'
+@@ -30,6 +30,11 @@ import { useRpcFetch } from '../../hooks/useFetch'
  import { useHasChanged2 } from '../../hooks/useHasChanged'
  import useTranslationFunction from '../../hooks/useTranslationFunction'
  import { isCoarsePointer } from '../../utils/isCoarsePointer'
-+import { StickerPackZipCard, isZipFile } from '../StickerPacks'
++import {
++  StickerPackZipCard,
++  isZipFile,
++  reportStickerError,
++} from '../StickerPacks'
  
  type AttachmentProps = {
    text?: string
-@@ -275,7 +276,7 @@ export default function Attachment({
+@@ -61,6 +66,23 @@ function isLottieStickerFile(
+   return name.endsWith('.tgs') || mime === 'application/x-tgsticker'
+ }
+ 
++/** "Add to Sticker Collection", telling the user where it went or what failed */
++export async function saveStickerToCollection(
++  tx: ReturnType<typeof useTranslationFunction>,
++  msgId: number
++) {
++  const pack = tx('saved')
++  try {
++    await BackendRemote.rpc.miscSaveSticker(selectedAccountId(), msgId, pack)
++    window.__userFeedback({
++      type: 'success',
++      text: tx('sticker_packs_added_to', pack),
++    })
++  } catch (error) {
++    reportStickerError(error)
++  }
++}
++
+ export default function Attachment({
+   text,
+   message,
+@@ -80,11 +102,7 @@ export default function Attachment({
+         confirmLabel: tx('add_to_sticker_collection'),
+       })
+       if (confirmed) {
+-        BackendRemote.rpc.miscSaveSticker(
+-          selectedAccountId(),
+-          message.id,
+-          tx('saved')
+-        )
++        await saveStickerToCollection(tx, message.id)
+       }
+       return
+     }
+@@ -275,7 +293,7 @@ export default function Attachment({
    // Generic file renderer - (also used for oversized images)
    const { fileName, fileBytes, fileMime, file } = message
    const extension = getExtension(message)
@@ -1743,7 +2773,7 @@ index 44fb2ad631397503c3cc78995270caf6850f0d00..dd57815a7bf2bee7091755befb0ad21f
      <button
        type='button'
        className={classNames(
-@@ -303,6 +304,16 @@ export default function Attachment({
+@@ -303,6 +321,16 @@ export default function Attachment({
        </div>
      </button>
    )
@@ -1761,10 +2791,14 @@ index 44fb2ad631397503c3cc78995270caf6850f0d00..dd57815a7bf2bee7091755befb0ad21f
  /**
   * @see also {@linkcode GalleryAudioAttachment}.
 diff --git a/packages/frontend/src/components/composer/EmojiAndStickerPicker.tsx b/packages/frontend/src/components/composer/EmojiAndStickerPicker.tsx
-index 9564e8eae54d989bcb7422980aa5bec2ce5bff07..55e0933476c73fc5b29507792986287f8cc6cc7f 100644
+index 9564e8eae54d989bcb7422980aa5bec2ce5bff07..e9e186719f2a7b4bd34649f76560579d7aa103e9 100644
 --- a/packages/frontend/src/components/composer/EmojiAndStickerPicker.tsx
 +++ b/packages/frontend/src/components/composer/EmojiAndStickerPicker.tsx
-@@ -9,7 +9,6 @@ import React, {
+@@ -6,10 +6,10 @@ import React, {
+   PropsWithChildren,
+   useRef,
+   useContext,
++  useMemo,
  } from 'react'
  import classNames from 'classnames'
  
@@ -1772,7 +2806,7 @@ index 9564e8eae54d989bcb7422980aa5bec2ce5bff07..55e0933476c73fc5b29507792986287f
  import { selectedAccountId } from '../../ScreenController'
  import { runtime } from '@deltachat-desktop/runtime-interface'
  import EmojiPicker from '../EmojiPicker'
-@@ -17,6 +16,24 @@ import LottieSticker from '../attachment/LottieSticker'
+@@ -17,6 +17,26 @@ import LottieSticker from '../attachment/LottieSticker'
  import useTranslationFunction from '../../hooks/useTranslationFunction'
  import { ContextMenuContext } from '../../contexts/ContextMenuContext'
  import useConfirmationDialog from '../../hooks/dialog/useConfirmationDialog'
@@ -1781,12 +2815,14 @@ index 9564e8eae54d989bcb7422980aa5bec2ce5bff07..55e0933476c73fc5b29507792986287f
 +import { instanceHidesPublicSuggestions } from '../../utils/slothfulInstanceConfig'
 +import ManageStickersDialog from '../StickerPacks/ManageStickers'
 +import {
++  EditEmojisDialog,
 +  StickerThumb,
 +  importStickerZip,
 +  reportStickerError,
 +  stickersApi,
 +} from '../StickerPacks'
 +import { IconButton } from '../Icon'
++import { loadRecentStickers, recentItems } from './recentStickers'
 +import PublicBotsDialog from '../dialogs/PublicBots'
 +import stickerStyles from '../StickerPacks/styles.module.scss'
 +import {
@@ -1797,36 +2833,54 @@ index 9564e8eae54d989bcb7422980aa5bec2ce5bff07..55e0933476c73fc5b29507792986287f
  
  import styles from './styles.module.scss'
  
-@@ -27,14 +44,18 @@ import {
+@@ -26,31 +46,36 @@ import {
+   useRovingTabindex,
  } from '../../contexts/RovingTabindex'
  
++/** resolves true when the sticker was sent (the picker then closes) */
++type OnStickerClick = (stickerPath: string) => Promise<boolean>
++
  type Props = {
 +  packId: number
    stickerPackName: string
 -  stickerPackImages: string[]
+-  setShowEmojiPicker: (enabled: boolean) => void
 +  stickerPackImages: StickerObject[]
-   setShowEmojiPicker: (enabled: boolean) => void
    onStickerDeleted: () => void
    onStickerClick: (stickerPath: string) => void
  }
  
 +const STICKER_DRAG_TYPE = 'application/x-slothful-picker-sticker'
++/** `data-pack-id` of the "Recently Used" section; no real pack has it */
++const RECENT_PACK_ID = -1
++
++// ponytail: the last tab lives for this page session only; persist it in
++// the desktop settings if people want it across reloads
++let lastTabWasSticker = false
 +
  const DisplayedStickerPack = ({
 +  packId,
    stickerPackName,
    stickerPackImages,
-   setShowEmojiPicker,
-@@ -50,7 +71,7 @@ const DisplayedStickerPack = ({
-   }
+-  setShowEmojiPicker,
+   onStickerDeleted,
+   onStickerClick,
+ }: Props) => {
+   const listRef = useRef<HTMLDivElement>(null)
  
+-  const onClickSticker = (fileName: string) => {
+-    const stickerPath = fileName.replace('file://', '')
+-    onStickerClick(stickerPath)
+-    setShowEmojiPicker(false)
+-  }
+-
    return (
 -    <div className='sticker-pack'>
 +    <div className='sticker-pack' data-pack-id={packId}>
        <div className='title'>{stickerPackName}</div>
        <div ref={listRef} className='container'>
          {/* Yes, we have separate `RovingTabindexProvider` for each
-@@ -60,11 +81,12 @@ const DisplayedStickerPack = ({
+@@ -60,11 +85,13 @@ const DisplayedStickerPack = ({
            wrapperElementRef={listRef}
            direction='horizontal'
          >
@@ -1837,27 +2891,52 @@ index 9564e8eae54d989bcb7422980aa5bec2ce5bff07..55e0933476c73fc5b29507792986287f
 -              filePath={filePath}
 -              onClick={() => onClickSticker(filePath)}
 +              key={sticker.id}
-+              stickerId={sticker.id}
-+              filePath={sticker.path}
-+              onClick={() => onClickSticker(sticker.path)}
++              sticker={sticker}
++              onClick={() =>
++                onStickerClick(sticker.path.replace('file://', ''))
++              }
                onStickerDeleted={onStickerDeleted}
              />
            ))}
-@@ -75,11 +97,12 @@ const DisplayedStickerPack = ({
+@@ -75,16 +102,19 @@ const DisplayedStickerPack = ({
  }
  
  function StickersListItem(props: {
-+  stickerId: number
-   filePath: string
+-  filePath: string
++  sticker: StickerObject
    onClick: () => void
    onStickerDeleted: () => void
  }) {
 -  const { filePath, onClick, onStickerDeleted } = props
-+  const { stickerId, filePath, onClick, onStickerDeleted } = props
++  const { sticker, onClick, onStickerDeleted } = props
++  const { id: stickerId, path: filePath } = sticker
    const ref = useRef<HTMLButtonElement>(null)
    const rovingTabindex = useRovingTabindex(ref)
    const { openContextMenu } = useContext(ContextMenuContext)
-@@ -116,7 +139,11 @@ function StickersListItem(props: {
+   const openConfirmationDialog = useConfirmationDialog()
++  const { openDialog } = useDialog()
+   const tx = useTranslationFunction()
++  const emojis = sticker.emojis.join(' ')
+ 
+   const onContextMenu = (ev: React.MouseEvent) => {
+     ev.preventDefault()
+@@ -106,6 +136,15 @@ function StickersListItem(props: {
+               },
+               { type: 'separator' as const },
+             ]),
++        {
++          label: tx('sticker_packs_edit_emojis'),
++          action: () =>
++            openDialog(EditEmojisDialog, {
++              sticker,
++              onSaved: onStickerDeleted, // reloads the packs
++            }),
++        },
++        { type: 'separator' as const },
+         {
+           label: tx('delete'),
+           danger: true,
+@@ -116,7 +155,11 @@ function StickersListItem(props: {
                isConfirmDanger: true,
              })
              if (confirmed) {
@@ -1870,24 +2949,42 @@ index 9564e8eae54d989bcb7422980aa5bec2ce5bff07..55e0933476c73fc5b29507792986287f
                onStickerDeleted()
              }
            },
-@@ -132,6 +159,11 @@ function StickersListItem(props: {
+@@ -132,7 +175,13 @@ function StickersListItem(props: {
        className={'sticker ' + rovingTabindex.className}
        onClick={onClick}
        onContextMenu={onContextMenu}
+-      aria-haspopup='menu'
 +      // drop it on a pack's icon in the bar below to move it there
 +      draggable
 +      onDragStart={ev =>
 +        ev.dataTransfer.setData(STICKER_DRAG_TYPE, String(stickerId))
 +      }
-       aria-haspopup='menu'
++      aria-label={`${tx('sticker')} ${emojis}`.trim()}
++      title={emojis || undefined}
        tabIndex={rovingTabindex.tabIndex}
        onKeyDown={rovingTabindex.onKeydown}
-@@ -164,14 +196,87 @@ export const StickerPicker = ({
+       onFocus={rovingTabindex.setAsActiveElement}
+@@ -146,7 +195,12 @@ function StickersListItem(props: {
+           className='sticker-lottie-thumb'
+         />
+       ) : (
+-        <img src={runtime.transformStickerURL(filePath)} />
++        <img
++          src={runtime.transformStickerURL(filePath)}
++          alt=''
++          loading='lazy'
++          decoding='async'
++        />
+       )}
+     </button>
+   )
+@@ -164,14 +218,113 @@ export const StickerPicker = ({
    role: 'tabpanel' | undefined
    id: string
    labelledBy: string
 -  stickers: { [key: string]: string[] }
-+  stickers: StickerPackObject[]
++  /** null while loading */
++  stickers: StickerPackObject[] | null
    setShowEmojiPicker: (enabled: boolean) => void
    onStickerDeleted: () => void
    onStickerClick: (stickerPath: string) => void
@@ -1895,16 +2992,25 @@ index 9564e8eae54d989bcb7422980aa5bec2ce5bff07..55e0933476c73fc5b29507792986287f
    const tx = useTranslationFunction()
 +  const { openDialog } = useDialog()
 +  const settingsStore = useSettingsStore()[0]
- 
--  const stickerPackNames = Object.keys(stickers)
-+  const packs = stickers.filter(p => p.stickers.length > 0)
++
++  const packs = (stickers ?? []).filter(p => p.stickers.length > 0)
++  // recently sent stickers that are still in some pack, newest first
++  const recent = useMemo(
++    () =>
++      recentItems(
++        loadRecentStickers(selectedAccountId()),
++        (stickers ?? []).flatMap(p => p.stickers)
++      ),
++    [stickers]
++  )
 +  // The bots are community-run: hidden with the other community
 +  // suggestions (Settings → Chats and Media, or instance-wide).
 +  const showFindPacks =
 +    settingsStore != null &&
 +    settingsStore.desktopSettings.hideNewChatSuggestions !== true &&
 +    !instanceHidesPublicSuggestions()
-+
+ 
+-  const stickerPackNames = Object.keys(stickers)
 +  const openManage = () => {
 +    setShowEmojiPicker(false)
 +    openDialog(ManageStickersDialog)
@@ -1958,7 +3064,23 @@ index 9564e8eae54d989bcb7422980aa5bec2ce5bff07..55e0933476c73fc5b29507792986287f
 +      .catch(reportStickerError)
 +      .finally(onStickerDeleted) // reloads the packs
 +  }
-+  const current = activePack ?? packs[0]?.id
++  const current =
++    activePack ?? (recent.length > 0 ? RECENT_PACK_ID : packs[0]?.id)
++  // keep the current pack's icon in view, and fade the bar's edges while it
++  // has more icons than fit
++  const barRef = useRef<HTMLDivElement>(null)
++  useEffect(() => {
++    barRef.current
++      ?.querySelector('[aria-current="true"]')
++      ?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
++  }, [current])
++  // ponytail: measured when the packs change only; the picker has a fixed
++  // width, add a ResizeObserver if it ever resizes while open
++  // (a data attribute, not state: React leaves it alone, no extra render)
++  useEffect(() => {
++    const bar = barRef.current
++    if (bar) bar.dataset.overflows = String(bar.scrollWidth > bar.clientWidth)
++  }, [stickers])
 +  const importZip = async () => {
 +    const [path] = await runtime.showOpenFileDialog({
 +      filters: [{ name: 'zip', extensions: ['zip'] }],
@@ -1972,12 +3094,12 @@ index 9564e8eae54d989bcb7422980aa5bec2ce5bff07..55e0933476c73fc5b29507792986287f
  
    return (
      <div
-@@ -180,26 +285,102 @@ export const StickerPicker = ({
+@@ -180,26 +333,137 @@ export const StickerPicker = ({
        aria-labelledby={labelledBy}
        className='sticker-picker'
      >
 -      {stickerPackNames.length > 0 ? (
-+      {packs.length > 0 ? (
++      {stickers === null ? null : packs.length > 0 ? (
          <>
 -          <div className='sticker-container'>
 -            {stickerPackNames.map(name => (
@@ -1986,31 +3108,67 @@ index 9564e8eae54d989bcb7422980aa5bec2ce5bff07..55e0933476c73fc5b29507792986287f
 +            ref={containerRef}
 +            onScroll={onScroll}
 +          >
-+            {packs.map(pack => (
++            {recent.length > 0 && (
                <DisplayedStickerPack
 -                key={name}
 -                stickerPackName={name}
 -                stickerPackImages={stickers[name]}
+-                setShowEmojiPicker={setShowEmojiPicker}
++                packId={RECENT_PACK_ID}
++                stickerPackName={tx('emoji_recent')}
++                stickerPackImages={recent}
++                onStickerDeleted={onStickerDeleted}
++                onStickerClick={onStickerClick}
++              />
++            )}
++            {packs.map(pack => (
++              <DisplayedStickerPack
 +                key={pack.id}
 +                packId={pack.id}
 +                stickerPackName={pack.name}
 +                stickerPackImages={pack.stickers}
-                 setShowEmojiPicker={setShowEmojiPicker}
                  onStickerDeleted={onStickerDeleted}
                  onStickerClick={onStickerClick}
                />
              ))}
            </div>
 +          <nav className={stickerStyles.pickerBar}>
-+            <div className={stickerStyles.pickerBarPacks}>
++            <div
++              ref={barRef}
++              className={classNames(
++                stickerStyles.pickerBarPacks,
++                'sticker-pack-bar'
++              )}
++            >
++              {recent.length > 0 && (
++                <button
++                  type='button'
++                  className={classNames(
++                    stickerStyles.pickerBarPack,
++                    'sticker-pack-bar-item',
++                    { [stickerStyles.selected]: current === RECENT_PACK_ID }
++                  )}
++                  onClick={() => scrollToPack(RECENT_PACK_ID)}
++                  aria-label={tx('emoji_recent')}
++                  title={tx('emoji_recent')}
++                  aria-current={current === RECENT_PACK_ID}
++                >
++                  {/* no clock among our icons */}
++                  <span aria-hidden='true'>🕒</span>
++                </button>
++              )}
 +              {packs.map(pack => (
 +                <button
 +                  type='button'
 +                  key={pack.id}
-+                  className={classNames(stickerStyles.pickerBarPack, {
-+                    [stickerStyles.selected]: pack.id === current,
-+                    [stickerStyles.dropTarget]: pack.id === dropPack,
-+                  })}
++                  className={classNames(
++                    stickerStyles.pickerBarPack,
++                    'sticker-pack-bar-item',
++                    {
++                      [stickerStyles.selected]: pack.id === current,
++                      [stickerStyles.dropTarget]: pack.id === dropPack,
++                    }
++                  )}
 +                  onClick={() => scrollToPack(pack.id)}
 +                  onDragOver={ev => {
 +                    if (ev.dataTransfer.types.includes(STICKER_DRAG_TYPE)) {
@@ -2024,7 +3182,7 @@ index 9564e8eae54d989bcb7422980aa5bec2ce5bff07..55e0933476c73fc5b29507792986287f
 +                  title={pack.name}
 +                  aria-current={pack.id === current}
 +                >
-+                  <StickerThumb path={pack.stickers[0].path} size={24} />
++                  <StickerThumb path={pack.stickers[0].path} size={28} />
 +                </button>
 +              ))}
 +            </div>
@@ -2081,14 +3239,43 @@ index 9564e8eae54d989bcb7422980aa5bec2ce5bff07..55e0933476c73fc5b29507792986287f
          </div>
        )}
      </div>
-@@ -253,14 +434,13 @@ export const EmojiAndStickerPicker = forwardRef<
+@@ -238,7 +502,7 @@ export const EmojiAndStickerPicker = forwardRef<
+      * This is useful for the message editing mode.
+      */
+     hideStickerPicker?: boolean
+-    onStickerClick: (stickerPath: string) => void
++    onStickerClick: OnStickerClick
+   }
+ >((props, ref) => {
+   const tx = useTranslationFunction()
+@@ -251,16 +515,32 @@ export const EmojiAndStickerPicker = forwardRef<
+     onStickerClick,
+   } = props
  
-   const [_showSticker, setShowSticker] = useState(false)
+-  const [_showSticker, setShowSticker] = useState(false)
++  const [_showSticker, _setShowSticker] = useState(lastTabWasSticker)
++  const setShowSticker = (sticker: boolean) => {
++    lastTabWasSticker = sticker
++    _setShowSticker(sticker)
++  }
    const showSticker = hideStickerPicker ? false : _showSticker
 -  const [stickers, setStickers] = useState<{
 -    [key: string]: string[]
 -  }>({})
-+  const [stickers, setStickers] = useState<StickerPackObject[]>([])
++  const [stickers, setStickers] = useState<StickerPackObject[] | null>(null)
++
++  // close only once the sticker went out: a tap that can't send (e.g. in a
++  // thread without its quote) leaves the picker open; ignore taps meanwhile
++  const sending = useRef(false)
++  const sendSticker = async (stickerPath: string) => {
++    if (sending.current) return
++    sending.current = true
++    try {
++      if (await onStickerClick(stickerPath)) setShowEmojiPicker(false)
++    } finally {
++      sending.current = false
++    }
++  }
  
    const refreshStickers = useCallback(() => {
 -    BackendRemote.rpc
@@ -2100,6 +3287,87 @@ index 9564e8eae54d989bcb7422980aa5bec2ce5bff07..55e0933476c73fc5b29507792986287f
    }, [accountId])
  
    useEffect(() => {
+@@ -310,7 +590,7 @@ export const EmojiAndStickerPicker = forwardRef<
+           stickers={stickers}
+           setShowEmojiPicker={setShowEmojiPicker}
+           onStickerDeleted={refreshStickers}
+-          onStickerClick={onStickerClick}
++          onStickerClick={sendSticker}
+         />
+       )}
+     </div>
+diff --git a/packages/frontend/src/components/composer/recentStickers.ts b/packages/frontend/src/components/composer/recentStickers.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e03cf419c9fbfe13a6f22e79d2ddc2d1bd85618
+--- /dev/null
++++ b/packages/frontend/src/components/composer/recentStickers.ts
+@@ -0,0 +1,66 @@
++// Recently sent stickers (by file path), newest first, per account in
++// localStorage. Pure helpers on top so they can be unit-tested.
++
++export const RECENT_STICKERS_MAX = 16
++
++/** `path` moved (or added) to the front, without duplicates, capped. */
++export function pushRecent(
++  recent: string[],
++  path: string,
++  max = RECENT_STICKERS_MAX
++): string[] {
++  return [path, ...recent.filter(p => p !== path)].slice(0, max)
++}
++
++/**
++ * The recent paths that still have a sticker in `items` (deleted ones vanish),
++ * each mapped to its first such item, newest first.
++ */
++export function recentItems<T extends { path: string }>(
++  recent: string[],
++  items: T[]
++): T[] {
++  const byPath = new Map<string, T>()
++  for (const item of items)
++    if (!byPath.has(item.path)) byPath.set(item.path, item)
++  return recent.map(p => byPath.get(p)).filter((t): t is T => t !== undefined)
++}
++
++/** `items` with the recently sent ones first (newest first), else as they were. */
++export function byRecency<T extends { path: string }>(
++  items: T[],
++  recent: string[]
++): T[] {
++  const rank = (t: T) => {
++    const i = recent.indexOf(t.path)
++    return i === -1 ? recent.length : i
++  }
++  return items
++    .map((t, i) => ({ t, i, r: rank(t) }))
++    .sort((a, b) => a.r - b.r || a.i - b.i)
++    .map(x => x.t)
++}
++
++const key = (accountId: number) => `slothful.recentStickers.${accountId}`
++
++export function loadRecentStickers(accountId: number): string[] {
++  try {
++    const list = JSON.parse(localStorage.getItem(key(accountId)) ?? '[]')
++    return Array.isArray(list)
++      ? list.filter((p): p is string => typeof p === 'string')
++      : []
++  } catch {
++    return []
++  }
++}
++
++export function addRecentSticker(accountId: number, path: string) {
++  try {
++    localStorage.setItem(
++      key(accountId),
++      JSON.stringify(pushRecent(loadRecentStickers(accountId), path))
++    )
++  } catch {
++    // storage full or blocked: recents are a nicety, sending already worked
++  }
++}
 diff --git a/packages/frontend/src/components/dialogs/PublicBots/index.tsx b/packages/frontend/src/components/dialogs/PublicBots/index.tsx
 index 7dc586b0b1fd556bdd5a2d6a8af2f69ddc45819b..fadeae3013e19254f7b6f95cf800aaada945684b 100644
 --- a/packages/frontend/src/components/dialogs/PublicBots/index.tsx
@@ -2182,10 +3450,21 @@ index 7dc586b0b1fd556bdd5a2d6a8af2f69ddc45819b..fadeae3013e19254f7b6f95cf800aaad
    const fetchBots = useCallback(async () => {
      // Through core's HTTP so this works the same on all runtimes
 diff --git a/packages/frontend/src/components/message/Message.tsx b/packages/frontend/src/components/message/Message.tsx
-index 22e222cef62f3be8daa0acaa667d5c40451a4c6c..29cef93aa728f82fb9e149342e57eac1ee844302 100644
+index 22e222cef62f3be8daa0acaa667d5c40451a4c6c..8b1a47a06b9eff3cee27aa17b93432d01edb555f 100644
 --- a/packages/frontend/src/components/message/Message.tsx
 +++ b/packages/frontend/src/components/message/Message.tsx
-@@ -32,6 +32,7 @@ import { getDirection } from '../../utils/getDirection'
+@@ -24,7 +24,9 @@ import {
+   openWebxdc,
+   enterEditMessageMode,
+ } from './messageFunctions'
+-import Attachment from '../attachment/messageAttachment'
++import Attachment, {
++  saveStickerToCollection,
++} from '../attachment/messageAttachment'
+ import { isGenericAttachment, isImage } from '../attachment/Attachment'
+ import { runtime } from '@deltachat-desktop/runtime-interface'
+ import { ConversationType } from './MessageList'
+@@ -32,6 +34,7 @@ import { getDirection } from '../../utils/getDirection'
  import { mapCoreMsgStatus2String } from '../helpers/MapMsgStatus'
  import { ContextMenuItem } from '../ContextMenu'
  import { onDCEvent, BackendRemote } from '../../backend-com'
@@ -2193,10 +3472,18 @@ index 22e222cef62f3be8daa0acaa667d5c40451a4c6c..29cef93aa728f82fb9e149342e57eac1
  import { selectedAccountId } from '../../ScreenController'
  import { ProtectionEnabledDialog } from '../dialogs/ProtectionStatusDialog'
  import useDialog from '../../hooks/dialog/useDialog'
-@@ -480,6 +481,17 @@ function buildContextMenu(
-           tx('saved')
-         ),
-     },
+@@ -473,12 +476,18 @@ function buildContextMenu(
+     // Save Sticker to sticker collection
+     message.viewType === 'Sticker' && {
+       label: tx('add_to_sticker_collection'),
+-      action: () =>
+-        BackendRemote.rpc.miscSaveSticker(
+-          selectedAccountId(),
+-          message.id,
+-          tx('saved')
+-        ),
++      action: () => saveStickerToCollection(tx, message.id),
++    },
 +    // slothfulchat: import a zip as a sticker pack. Also covers zips too big
 +    // for the automatic pack card, which the import still checks.
 +    Boolean(
@@ -2207,7 +3494,79 @@ index 22e222cef62f3be8daa0acaa667d5c40451a4c6c..29cef93aa728f82fb9e149342e57eac1
 +    ) && {
 +      label: tx('sticker_packs_import_as'),
 +      action: () => importStickerZip(tx, message.file!, message.fileName ?? ''),
-+    },
+     },
      // Resend Message
      showResend && {
-       label: tx('resend'),
+diff --git a/packages/frontend/src/tests/recentStickers.test.ts b/packages/frontend/src/tests/recentStickers.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d55ab9247633f4f620a0f0a26c8146c359abd269
+--- /dev/null
++++ b/packages/frontend/src/tests/recentStickers.test.ts
+@@ -0,0 +1,36 @@
++import { expect } from 'chai'
++import { describe, it } from 'mocha'
++
++import {
++  byRecency,
++  pushRecent,
++  recentItems,
++} from '../components/composer/recentStickers.js'
++
++describe('recentStickers', () => {
++  it('pushRecent moves to the front, dedupes and caps', () => {
++    expect(pushRecent([], 'a')).to.deep.equal(['a'])
++    expect(pushRecent(['a', 'b', 'c'], 'c')).to.deep.equal(['c', 'a', 'b'])
++    expect(pushRecent(['a', 'b', 'c'], 'd', 3)).to.deep.equal(['d', 'a', 'b'])
++  })
++  it('recentItems keeps existing ones in recent order, first item per path', () => {
++    const items = [
++      { path: 'x', id: 1 },
++      { path: 'y', id: 2 },
++      { path: 'x', id: 3 },
++    ]
++    expect(recentItems(['gone', 'y', 'x'], items)).to.deep.equal([
++      { path: 'y', id: 2 },
++      { path: 'x', id: 1 },
++    ])
++  })
++  it('byRecency puts recent first, keeps the rest stable', () => {
++    const items = ['a', 'b', 'c', 'd'].map(path => ({ path }))
++    expect(byRecency(items, ['c', 'zz', 'b']).map(i => i.path)).to.deep.equal([
++      'c',
++      'b',
++      'a',
++      'd',
++    ])
++  })
++})
+diff --git a/packages/frontend/src/tests/stickerOrder.test.ts b/packages/frontend/src/tests/stickerOrder.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..57639174513afaf0356b1c210f0121da4ea25443
+--- /dev/null
++++ b/packages/frontend/src/tests/stickerOrder.test.ts
+@@ -0,0 +1,25 @@
++import { expect } from 'chai'
++import { describe, it } from 'mocha'
++
++import { placeId } from '../components/StickerPacks/order.js'
++
++describe('placeId', () => {
++  it('moves an id before or after another', () => {
++    expect(placeId([1, 2, 3, 4], 1, 3, 'before')).to.deep.equal([2, 1, 3, 4])
++    expect(placeId([1, 2, 3, 4], 1, 3, 'after')).to.deep.equal([2, 3, 1, 4])
++    expect(placeId([1, 2, 3, 4], 4, 1, 'before')).to.deep.equal([4, 1, 2, 3])
++    expect(placeId([1, 2, 3, 4], 2, 4, 'after')).to.deep.equal([1, 3, 4, 2])
++  })
++  it('inserts an id that comes from elsewhere', () => {
++    expect(placeId([1, 2], 9, 2, 'before')).to.deep.equal([1, 9, 2])
++    expect(placeId([1, 2], 9, null, 'after')).to.deep.equal([1, 2, 9])
++    expect(placeId([], 9, null, 'before')).to.deep.equal([9])
++  })
++  it('is null when nothing changes or the target is gone', () => {
++    expect(placeId([1, 2, 3], 2, 2, 'after')).to.equal(null)
++    expect(placeId([1, 2, 3], 1, 2, 'before')).to.equal(null)
++    expect(placeId([1, 2, 3], 2, 1, 'after')).to.equal(null)
++    expect(placeId([1, 2, 3], 3, null, 'after')).to.equal(null)
++    expect(placeId([1, 2, 3], 1, 7, 'before')).to.equal(null)
++  })
++})

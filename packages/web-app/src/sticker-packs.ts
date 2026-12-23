@@ -135,13 +135,21 @@ export function initStickerPacks(rpc: () => Rpc, fs: Fs): void {
     return result
   }
 
-  /** Imports the pack in the zip at `path`; resolves to the new pack's id. */
-  const importZip = async (accountId: number, path: string, zipName: string) => {
+  /** Imports the pack in the zip at `path` as a new pack, or into the pack
+   * `intoPackId`; resolves to the pack's id. */
+  const importZip = async (
+    accountId: number,
+    path: string,
+    zipName: string,
+    opts: { intoPackId?: number; onProgress?: (done: number, total: number) => void } = {}
+  ) => {
     const data = await fs.read(path)
     const pack = requirePack(data, zipName)
-    const packId = await rpc().createStickerPack(accountId, pack.name)
+    const packId = opts.intoPackId ?? (await rpc().createStickerPack(accountId, pack.name))
+    const total = pack.entries.length
     let added = 0
-    for (let i = 0; i < pack.entries.length; i += IMPORT_BATCH) {
+    opts.onProgress?.(0, total)
+    for (let i = 0; i < total; i += IMPORT_BATCH) {
       const files = unzipSome(data, pack.entries.slice(i, i + IMPORT_BATCH))
       for (const [name, bytes] of Object.entries(files)) {
         const base = name.slice(name.lastIndexOf('/') + 1)
@@ -158,10 +166,12 @@ export function initStickerPacks(rpc: () => Rpc, fs: Fs): void {
           await fs.unstage(tmp)
         }
       }
+      opts.onProgress?.(Math.min(i + IMPORT_BATCH, total), total)
       await yieldToUi()
     }
     if (!added) {
-      await rpc().deleteStickerPack(accountId, packId)
+      // an existing pack stays, only one made for this zip goes
+      if (opts.intoPackId == null) await rpc().deleteStickerPack(accountId, packId)
       throw new Error('not a sticker pack: none of its files are valid stickers')
     }
     return { packId, name: pack.name, added, skipped: pack.entries.length - added }

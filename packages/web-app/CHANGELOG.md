@@ -6,6 +6,10 @@
   save stickers from your chats and copy packs from your other profiles.
   Packs are now part of your backups. Look through a received pack before
   adding it, and see and edit which emojis each sticker stands for.
+- **Stickers are easier to organize and reach.** Reorder packs and stickers
+  by dragging (also on phones, with auto-scroll) or from the menus, collapse
+  packs, and find your recently sent stickers first in the sticker tab.
+  Animated stickers only play while you can see them.
 - **Sticker suggestions (experimental).** Turn it on in Settings →
   Experimental to get your matching stickers offered when you type a single
   emoji.

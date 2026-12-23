@@ -28,27 +28,31 @@ a sticker is selected.
 useDraft: removeQuote and updateDraftText built the new draft from a stale
 snapshot, so two edits in one event (send with a quote, then clear) brought
 the quote back; both now build on the latest draft via a ref.
+
+Suggestions list recently used stickers first; the setting's description
+says stickers need emojis to show up; the strip snaps while scrolling and
+shows a faint ↑ hint for keyboard-and-mouse users.
 ---
- .../scss/composer/_completion-menu.scss       |  37 ++++
+ .../scss/composer/_completion-menu.scss       |  53 +++++
  .../Settings/ExperimentalFeatures.tsx         |   6 +
- .../src/components/composer/Composer.tsx      |  94 +++++++++-
+ .../src/components/composer/Composer.tsx      |  97 +++++++++-
  .../composer/ComposerMessageInput.tsx         |   4 +-
- .../composer/StickerSuggestions.tsx           | 171 ++++++++++++++++++
+ .../composer/StickerSuggestions.tsx           | 182 ++++++++++++++++++
  .../src/components/composer/singleEmoji.ts    |  23 +++
- packages/frontend/src/hooks/chat/useDraft.ts  |  21 ++-
- .../frontend/src/tests/singleEmoji.test.ts    |  31 ++++
+ packages/frontend/src/hooks/chat/useDraft.ts  |  21 +-
+ .../frontend/src/tests/singleEmoji.test.ts    |  31 +++
  packages/shared/shared-types.d.ts             |   2 +
  packages/shared/state.ts                      |   1 +
- 10 files changed, 378 insertions(+), 12 deletions(-)
+ 10 files changed, 408 insertions(+), 12 deletions(-)
  create mode 100644 packages/frontend/src/components/composer/StickerSuggestions.tsx
  create mode 100644 packages/frontend/src/components/composer/singleEmoji.ts
  create mode 100644 packages/frontend/src/tests/singleEmoji.test.ts
 
 diff --git a/packages/frontend/scss/composer/_completion-menu.scss b/packages/frontend/scss/composer/_completion-menu.scss
-index cad4f00e8cf47972f81a1b81c075cd05d0c507e9..98b40fe1a47425ab9f191034e24bbbcf045f7b1c 100644
+index cad4f00e8cf47972f81a1b81c075cd05d0c507e9..e00e8b9925b85e7dc2c34f6a4b330a0c9e0dd52c 100644
 --- a/packages/frontend/scss/composer/_completion-menu.scss
 +++ b/packages/frontend/scss/composer/_completion-menu.scss
-@@ -74,3 +74,40 @@
+@@ -74,3 +74,56 @@
      font-size: 0.9em;
    }
  }
@@ -62,9 +66,25 @@ index cad4f00e8cf47972f81a1b81c075cd05d0c507e9..98b40fe1a47425ab9f191034e24bbbcf
 +  min-width: 0;
 +  overflow-x: auto;
 +  overflow-y: hidden;
++  scroll-snap-type: x proximity;
++  scroll-padding-inline: 4px;
++
++  // "↑ to pick": only where there is a keyboard-and-mouse setup to use it
++  .sticker-suggestions-hint {
++    display: none;
++    align-self: center;
++    padding: 0 2px 0 4px;
++    opacity: 0.5;
++    font-size: 0.85em;
++
++    @media (hover: hover) and (pointer: fine) {
++      display: block;
++    }
++  }
 +
 +  button {
 +    flex: 0 0 auto;
++    scroll-snap-align: start;
 +    display: flex;
 +    padding: 4px;
 +    background: none;
@@ -90,7 +110,7 @@ index cad4f00e8cf47972f81a1b81c075cd05d0c507e9..98b40fe1a47425ab9f191034e24bbbcf
 +  }
 +}
 diff --git a/packages/frontend/src/components/Settings/ExperimentalFeatures.tsx b/packages/frontend/src/components/Settings/ExperimentalFeatures.tsx
-index cc431cfabe557c0d47b21f9049fa7caad1853fe5..a5399360b73112c35fd4db74628caca7a7bdeb66 100644
+index cc431cfabe557c0d47b21f9049fa7caad1853fe5..b351c3bc691cdc384b96c1ef0db20672bb55a2f0 100644
 --- a/packages/frontend/src/components/Settings/ExperimentalFeatures.tsx
 +++ b/packages/frontend/src/components/Settings/ExperimentalFeatures.tsx
 @@ -86,6 +86,12 @@ export function ExperimentalFeatures() {
@@ -100,17 +120,17 @@ index cc431cfabe557c0d47b21f9049fa7caad1853fe5..a5399360b73112c35fd4db74628caca7
 +      <DesktopSettingsSwitch
 +        settingsKey='experimentalStickerSuggestions'
 +        label='Sticker suggestions'
-+        description='Typing a single emoji shows your stickers for it; tap one to send it instead. Off by default.'
++        description='Typing a single emoji shows your stickers for it; tap one to send it instead. Only stickers with emojis show up (Manage Stickers → a sticker → Edit Emojis…). Off by default.'
 +        forkAdded
 +      />
        <DesktopSettingsSwitch
          settingsKey='grammarCheck'
          label='Grammar & spelling checker'
 diff --git a/packages/frontend/src/components/composer/Composer.tsx b/packages/frontend/src/components/composer/Composer.tsx
-index e36069ce6a40a96d40185025f7ab1ef6cd7b09a9..c9f6e81f72452810e5e46dbaa6af098c7cf86b97 100644
+index e36069ce6a40a96d40185025f7ab1ef6cd7b09a9..24f7d0314ac68a4c770485f0963352c484eeb7f9 100644
 --- a/packages/frontend/src/components/composer/Composer.tsx
 +++ b/packages/frontend/src/components/composer/Composer.tsx
-@@ -16,6 +16,11 @@ import ComposerMessageInput from './ComposerMessageInput'
+@@ -16,6 +16,12 @@ import ComposerMessageInput from './ComposerMessageInput'
  import { languageToolConfig } from './languageToolCheck'
  import { parseBotCommandsFromStatus } from './completion/botCommandProvider'
  import LinkPreviewGhost from './linkPreview/LinkPreviewGhost'
@@ -118,11 +138,12 @@ index e36069ce6a40a96d40185025f7ab1ef6cd7b09a9..c9f6e81f72452810e5e46dbaa6af098c
 +  StickerSuggestions,
 +  type StickerSuggestionsHandle,
 +} from './StickerSuggestions'
++import { addRecentSticker } from './recentStickers'
 +import { singleEmoji } from './singleEmoji'
  import ghostStyles from './linkPreview/styles.module.scss'
  import Icon from '../Icon'
  import { useLinkPreview } from './linkPreview/useLinkPreview'
-@@ -407,7 +412,7 @@ const Composer = forwardRef<
+@@ -407,7 +413,7 @@ const Composer = forwardRef<
    const onStickerClick = useCallback(
      async (stickerPath: string) => {
        if (threadQuoteMissing) {
@@ -131,15 +152,17 @@ index e36069ce6a40a96d40185025f7ab1ef6cd7b09a9..c9f6e81f72452810e5e46dbaa6af098c
        }
        const quotedMessageId =
          draftState.quote?.kind === 'WithMessage'
-@@ -421,6 +426,7 @@ const Composer = forwardRef<
+@@ -421,6 +427,9 @@ const Composer = forwardRef<
        if (quotedMessageId) {
          removeQuote()
        }
++      // picker and suggestions both send through here
++      addRecentSticker(accountId, stickerPath)
 +      return true
      },
      [
        accountId,
-@@ -431,6 +437,67 @@ const Composer = forwardRef<
+@@ -431,6 +440,67 @@ const Composer = forwardRef<
        threadQuoteMissing,
      ]
    )
@@ -207,7 +230,7 @@ index e36069ce6a40a96d40185025f7ab1ef6cd7b09a9..c9f6e81f72452810e5e46dbaa6af098c
    const shiftPressed = useRef(false)
    const onEmojiSelect = (emoji: EmojiMartData) => {
      log.debug(`EmojiPicker: Selected ${emoji.id}`)
-@@ -448,12 +515,18 @@ const Composer = forwardRef<
+@@ -448,12 +518,18 @@ const Composer = forwardRef<
      const onKey = (ev: KeyboardEvent) => {
        shiftPressed.current = ev.shiftKey
        if (ev.type === 'keydown' && ev.code === 'Escape') {
@@ -227,7 +250,7 @@ index e36069ce6a40a96d40185025f7ab1ef6cd7b09a9..c9f6e81f72452810e5e46dbaa6af098c
          ) {
            // only handle escape events in composer or related components here
            return
-@@ -467,6 +540,10 @@ const Composer = forwardRef<
+@@ -467,6 +543,10 @@ const Composer = forwardRef<
            setShowAppPicker(false)
            handled = true
          }
@@ -238,7 +261,7 @@ index e36069ce6a40a96d40185025f7ab1ef6cd7b09a9..c9f6e81f72452810e5e46dbaa6af098c
          if (!handled && messageEditing.isEditingModeActive) {
            messageEditing.cancelEditing()
            handled = true
-@@ -510,6 +587,7 @@ const Composer = forwardRef<
+@@ -510,6 +590,7 @@ const Composer = forwardRef<
      editMessageInputRef,
      showEmojiPicker,
      showAppPicker,
@@ -246,7 +269,7 @@ index e36069ce6a40a96d40185025f7ab1ef6cd7b09a9..c9f6e81f72452810e5e46dbaa6af098c
      draftState.quote,
      removeQuote,
    ])
-@@ -920,6 +998,15 @@ const Composer = forwardRef<
+@@ -920,6 +1001,15 @@ const Composer = forwardRef<
            )}
            {settingsStore && !recording && (
              <>
@@ -262,7 +285,7 @@ index e36069ce6a40a96d40185025f7ab1ef6cd7b09a9..c9f6e81f72452810e5e46dbaa6af098c
                <ComposerMessageInput
                  text={draftState.text}
                  // We use `hidden` instead of simply conditionally rendering
-@@ -933,6 +1020,9 @@ const Composer = forwardRef<
+@@ -933,6 +1023,9 @@ const Composer = forwardRef<
                  hidden={messageEditing.isEditingModeActive}
                  isMessageEditingMode={false}
                  ref={regularMessageInputRef}
@@ -296,10 +319,10 @@ index e2d1d889c4589ea2bc7292ebdb239177ad5a2d06..0787817b814e9443f591bfe3a216b7f2
  
 diff --git a/packages/frontend/src/components/composer/StickerSuggestions.tsx b/packages/frontend/src/components/composer/StickerSuggestions.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..9f599efb08cb194bfea6e92d3fa4391aef6ce617
+index 0000000000000000000000000000000000000000..7e25f75a812a1977be053a4a69ee77d2cda4d060
 --- /dev/null
 +++ b/packages/frontend/src/components/composer/StickerSuggestions.tsx
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,182 @@
 +import React, {
 +  forwardRef,
 +  useEffect,
@@ -312,6 +335,7 @@ index 0000000000000000000000000000000000000000..9f599efb08cb194bfea6e92d3fa4391a
 +import { rpcStickers, type StickerObject } from '../../backend/stickerPacks'
 +import { StickerThumb } from '../StickerPacks'
 +import { normalizeEmoji } from './singleEmoji'
++import { byRecency, loadRecentStickers } from './recentStickers'
 +import useTranslationFunction from '../../hooks/useTranslationFunction'
 +import { getLogger } from '@deltachat-desktop/shared/logger'
 +
@@ -375,14 +399,18 @@ index 0000000000000000000000000000000000000000..9f599efb08cb194bfea6e92d3fa4391a
 +    }
 +  }, [accountId, emoji])
 +
-+  // one button per image even when it sits in several packs
-+  const matches = [
-+    ...new Map(
-+      (packsCache.get(accountId) ?? [])
-+        .filter(s => s.emojis.some(e => normalizeEmoji(e) === emoji))
-+        .map(s => [s.path, s])
-+    ).values(),
-+  ]
++  // one button per image even when it sits in several packs, recently sent
++  // ones first
++  const matches = byRecency(
++    [
++      ...new Map(
++        (packsCache.get(accountId) ?? [])
++          .filter(s => s.emojis.some(e => normalizeEmoji(e) === emoji))
++          .map(s => [s.path, s])
++      ).values(),
++    ],
++    loadRecentStickers(accountId)
++  )
 +  const selectionKey = emoji + '\n' + matches.map(s => s.path).join('\n')
 +  const active = selection?.key === selectionKey ? selection.i : null
 +  const setSelected = (i: number | null) =>
@@ -449,8 +477,14 @@ index 0000000000000000000000000000000000000000..9f599efb08cb194bfea6e92d3fa4391a
 +      className='completion-menu sticker-suggestions'
 +      role='listbox'
 +      aria-label={tx('sticker_packs_suggestions')}
++      title={tx('sticker_packs_suggestions_hint')}
 +      data-testid='sticker-suggestions'
 +    >
++      {/* shown for mouse/keyboard setups only (CSS), screen readers get the
++      selection through aria-activedescendant instead */}
++      <span className='sticker-suggestions-hint' aria-hidden='true'>
++        ↑
++      </span>
 +      {matches.map((s, i) => (
 +        <button
 +          key={s.path}
