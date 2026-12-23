@@ -14,7 +14,8 @@
 # away rather than letting the list rot.
 #
 # "Not actionable" must mean the vulnerable CODE is not reached, not merely
-# that no upgrade is available. If you cannot show that, leave the id out and
+# that no upgrade is available (the single exception is the ACCEPTED RISK
+# section, which says why). If you cannot show that, leave the id out and
 # let the gate go red — a list of things we have decided to live with, mixed in
 # with things that genuinely cannot fire, is worth nothing to the next reader.
 #
@@ -134,12 +135,32 @@ ignore = [
   # dependency graph changing — re-review this entry then.
   "RUSTSEC-2023-0071",
 
-  # NOT LISTED ON PURPOSE: RUSTSEC-2026-0387, crypto-bigint 0.5.5 <- cx448 <-
-  # pgp 0.20 (timing variability in "constant-time" bigint ops). It is reached:
-  # core encrypts to whatever encryption subkey a contact's Autocrypt key
+  # --- ACCEPTED RISK: reached, not fixable at this pin, time-limited ----------
+  # The one exception to the "not reached" rule above. Do not add to this
+  # section without the same kind of decision.
+  #
+  # crypto-bigint 0.5.5 — timing variability in "constant-time" bigint ops
+  # (subtraction, division, Montgomery multiplication). Two paths in:
+  #
+  #   crypto-bigint 0.5.5 <- cx448 0.1.1 <- pgp 0.20
+  #   crypto-bigint 0.5.5 <- elliptic-curve 0.13 <- p256 / p384 / p521 / k256 <- pgp 0.20
+  #
+  # It IS reached: core encrypts to whatever encryption subkey a contact's key
   # advertises (select_pk_for_encryption has no algorithm filter), and for an
-  # X448 subkey rPGP multiplies a secret ephemeral scalar through cx448. So
-  # the gate stays red on it until the pin moves or core refuses X448.
+  # X448 or NIST/secp256k1 ECDH subkey a secret per-message ephemeral scalar
+  # goes through this code (e.g. p256's Scalar uses add_mod/sub_mod). An
+  # imported self key of those types would put a long-term secret through it
+  # too (same import_self_keys trip-wire as the rsa entry above). Keys core
+  # generates itself (Ed25519/X25519) and RSA contacts do not touch it.
+  #
+  # Accepted 2026-12-23 because exploiting it needs an attacker who can time
+  # the victim's browser, the usual leak is one message's ephemeral scalar,
+  # and the alternative (refusing to encrypt to every non-Curve25519/RSA key)
+  # costs real interop. No 0.5.x backport exists; the fix is pgp >= 0.23
+  # (crypto-bigint 0.7.x, no cx448), which upstream core has from 2.74.
+  #
+  # DELETE THIS with the core rebase onto >= 2.74. It is not meant to outlive it.
+  "RUSTSEC-2026-0387",
 
   # --- unsoundness (gated by CI's `-D unsound`) -----------------------------
   # event-listener 5.4.1 <- async-broadcast / async-lock / event-listener-strategy.
