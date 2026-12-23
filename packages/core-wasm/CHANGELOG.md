@@ -1,5 +1,8 @@
 # Changelog
 
+- **Backup import is faster with many files**: moving a file in the in-memory
+  filesystem no longer scans every other file, and the OPFS mirror reuses
+  directory handles instead of looking them up from the root for every file.
 - **No `log`→console bridge any more**: core reports Info/Warning/Error both
   through the `log` facade and as JSON-RPC events, so bridging the facade made
   every core log line appear twice on a page that prints the events. The

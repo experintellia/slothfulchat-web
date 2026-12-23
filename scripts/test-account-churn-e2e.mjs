@@ -269,6 +269,31 @@ try {
     console.log(`OK: pool forensics bounded (named=${finalPool.named.length} <= live+6=${boundedLimit}), not growing with churn cycle count`)
   }
 
+  // (e) OPFS mirror: a directory removed and re-created in one session. The
+  // flusher caches directory handles (opfs.rs DIR_CACHE) and must drop the
+  // ones under a removed path. If it kept them, the write below would go
+  // through a dangling handle, fail, and only succeed on the retry — so the
+  // retry warning is the one symptom, and the assertion with teeth here.
+  console.log('\n--- remove + re-create a directory (mirror handle cache) ---')
+  const mark = consoleTail.length
+  const fsOp = (op, ...a) => page.evaluate(([o, x]) => window.core[o](...x), [op, a])
+  const bytes = n => page.evaluate(([n]) => window.core.fsWrite(n, new Uint8Array([1, 2, 3])), [n])
+  await bytes('/t/d/sub/a')
+  await fsOp('fsFlush')
+  await fsOp('fsRemove', '/t/d')
+  await fsOp('fsFlush')
+  await bytes('/t/d/sub/b')
+  const lost = await fsOp('fsFlush')
+  await page.reload()
+  await bootAndWait(60_000)
+  const [hasA, hasB] = [await fsOp('fsExists', '/t/d/sub/a'), await fsOp('fsExists', '/t/d/sub/b')]
+  const retried = consoleTail.slice(mark).filter(l => /opfs write-through failed/.test(l))
+  if (lost !== 0 || hasA || !hasB || retried.length) {
+    fail(`mirror handle cache: lost=${lost} removed file back=${hasA} new file present=${hasB} retries=${retried.length}`)
+  } else {
+    console.log('OK: re-created directory mirrored without a stale handle; removed file stayed gone')
+  }
+
   console.log('\n--- console lines matching corruption/heal/CANTOPEN (verbatim) ---')
   for (const l of consoleTail) {
     if (/corrupt|quarantin|rebuil|heal|CANTOPEN|Error code 14|unable to open database|reclaimed.*orphan/i.test(l)) {
