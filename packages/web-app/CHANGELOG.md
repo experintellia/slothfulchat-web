@@ -1,5 +1,23 @@
 # Changelog
 
+- **Sticker packs.** Sticker pack zips you receive (for example from
+  StickersBot) show up as a pack you can add with one tap, and the new
+  Manage Stickers dialog lets you create, rename, export and rearrange packs,
+  save stickers from your chats and copy packs from your other profiles.
+  Packs are now part of your backups. Look through a received pack before
+  adding it, and see and edit which emojis each sticker stands for.
+- **Stickers are easier to organize and reach.** Reorder packs and stickers
+  by dragging (also on phones, with auto-scroll) or from the menus, collapse
+  packs, and find your recently sent stickers first in the sticker tab.
+  Animated stickers only play while you can see them.
+- **Sticker suggestions (experimental).** Turn it on in Settings →
+  Experimental to get your matching stickers offered when you type a single
+  emoji.
+- **Bot links in HTML messages work.** Links like StickersBot's "download
+  this pack" no longer fail with "QR code could not be decoded"; they put the
+  bot command into the chat's message box for you to send.
+- **Opening file attachments works again.** Clicking a file such as a PDF
+  or a zip in a chat did nothing; it now opens or downloads the file.
 - **Check spelling before sending (experimental).** With the grammar checker
   on, a new switch in Settings → Experimental holds a message back while it
   still has underlined mistakes. Send then tells you why; Ctrl+click or

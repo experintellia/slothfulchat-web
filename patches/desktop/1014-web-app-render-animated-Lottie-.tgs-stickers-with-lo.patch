@@ -14,13 +14,17 @@ routes .tgs stickers to it and keeps static/webp on the existing <img> path.
 The component takes an optional className so the composer picker can reuse it.
 Mirrors ArcaneChat's Android LottieDecoder; the core carries the blob and never
 renders it.
+
+Playback is gated on visibility: a sticker loads when it first scrolls into
+view and plays only while visible (IntersectionObserver), so a sticker
+picker or chat full of animated stickers doesn't run them all at once.
 ---
  packages/frontend/package.json                |   1 +
- .../components/attachment/LottieSticker.tsx   | 173 ++++++++++++++++++
- .../attachment/messageAttachment.tsx          |  43 +++++
+ .../components/attachment/LottieSticker.tsx   | 202 ++++++++++++++++++
+ .../attachment/messageAttachment.tsx          |  43 ++++
  packages/frontend/src/types.d.ts              |   8 +
  pnpm-lock.yaml                                |   8 +
- 5 files changed, 233 insertions(+)
+ 5 files changed, 262 insertions(+)
  create mode 100644 packages/frontend/src/components/attachment/LottieSticker.tsx
 
 diff --git a/packages/frontend/package.json b/packages/frontend/package.json
@@ -37,10 +41,10 @@ index 69f2d3505707b112efe648d6c809adafc0709c92..b43f0ff5989c90660b50aaa9dd81cabe
      "path-browserify": "^1.0.1",
 diff --git a/packages/frontend/src/components/attachment/LottieSticker.tsx b/packages/frontend/src/components/attachment/LottieSticker.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..f4dacab535405ccad3a5bf880d3a08752eca0b8b
+index 0000000000000000000000000000000000000000..1be3fd3ba42eac33d977ccbf6a25fe76390985fd
 --- /dev/null
 +++ b/packages/frontend/src/components/attachment/LottieSticker.tsx
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,202 @@
 +import React, { useEffect, useRef, useState } from 'react'
 +import classNames from 'classnames'
 +// The "light" player has no expression evaluator, so it does not call eval() —
@@ -82,8 +86,32 @@ index 0000000000000000000000000000000000000000..f4dacab535405ccad3a5bf880d3a0875
 +  const containerRef = useRef<HTMLDivElement>(null)
 +  const [failed, setFailed] = useState(false)
 +  const baseClass = className ?? 'attachment-content sticker'
++  const animationRef = useRef<AnimationItem | null>(null)
++  // Only load once on screen, and only play while on screen: the picker can
++  // hold dozens of animated stickers. Clipping by a scrolling ancestor (the
++  // picker, the message list) counts as off screen.
++  const noObserver = typeof IntersectionObserver === 'undefined'
++  const [seen, setSeen] = useState(noObserver)
++  const inView = useRef(noObserver)
++  useEffect(() => {
++    const el = containerRef.current
++    if (!el || noObserver) return
++    const observer = new IntersectionObserver(entries => {
++      // batched entries are oldest first: the last one is the current state
++      const entry = entries[entries.length - 1]
++      inView.current = entry.isIntersecting
++      if (entry.isIntersecting) setSeen(true)
++      const animation = animationRef.current
++      if (!animation || prefersReducedMotion()) return
++      if (entry.isIntersecting) animation.play()
++      else animation.pause()
++    })
++    observer.observe(el)
++    return () => observer.disconnect()
++  }, [noObserver])
 +
 +  useEffect(() => {
++    if (!seen) return
 +    let animation: AnimationItem | undefined
 +    let cancelled = false
 +
@@ -94,14 +122,15 @@ index 0000000000000000000000000000000000000000..f4dacab535405ccad3a5bf880d3a0875
 +        }
 +        // Honor the OS "reduce motion" setting: still show the sticker, but as a
 +        // still first frame instead of a looping animation.
-+        const reduceMotion = window.matchMedia(
-+          '(prefers-reduced-motion: reduce)'
-+        ).matches
-+        animation = lottie.loadAnimation({
++        const reduceMotion = prefersReducedMotion()
++        // ponytail: a sticker scrolled away is paused, not destroyed, so
++        // scrolling back shows it at once; destroy it here if memory with
++        // huge packs becomes a problem
++        animation = animationRef.current = lottie.loadAnimation({
 +          container: containerRef.current,
 +          renderer: 'svg',
 +          loop: !reduceMotion,
-+          autoplay: !reduceMotion,
++          autoplay: !reduceMotion && inView.current,
 +          animationData: data,
 +          rendererSettings: { progressiveLoad: true },
 +        })
@@ -119,8 +148,9 @@ index 0000000000000000000000000000000000000000..f4dacab535405ccad3a5bf880d3a0875
 +    return () => {
 +      cancelled = true
 +      animation?.destroy()
++      animationRef.current = null
 +    }
-+  }, [src])
++  }, [src, seen])
 +
 +  if (failed) {
 +    // Decompression/parse failed (corrupt sticker, or no DecompressionStream) —
@@ -152,6 +182,9 @@ index 0000000000000000000000000000000000000000..f4dacab535405ccad3a5bf880d3a0875
 +    />
 +  )
 +}
++
++const prefersReducedMotion = () =>
++  window.matchMedia('(prefers-reduced-motion: reduce)').matches
 +
 +/**
 + * Fetch the sticker bytes and return parsed Lottie JSON. Sniffs the gzip magic
