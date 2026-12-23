@@ -80,10 +80,10 @@ Later additions:
  .../frontend/src/components/Icon/index.tsx    |    1 +
  .../src/components/Settings/Backup.tsx        |   12 +-
  .../src/components/Settings/ChatsAndMedia.tsx |    2 +-
- .../StickerPacks/ManageStickers.tsx           | 1298 +++++++++++++++++
+ .../StickerPacks/ManageStickers.tsx           | 1308 +++++++++++++++++
  .../src/components/StickerPacks/index.tsx     |  581 ++++++++
  .../src/components/StickerPacks/order.ts      |   25 +
- .../StickerPacks/styles.module.scss           |  656 +++++++++
+ .../StickerPacks/styles.module.scss           |  707 +++++++++
  .../attachment/messageAttachment.tsx          |   40 +-
  .../composer/EmojiAndStickerPicker.tsx        |  400 ++++-
  .../src/components/composer/recentStickers.ts |   75 +
@@ -91,7 +91,7 @@ Later additions:
  .../src/components/message/Message.tsx        |   23 +-
  .../frontend/src/tests/recentStickers.test.ts |   58 +
  .../frontend/src/tests/stickerOrder.test.ts   |   25 +
- 17 files changed, 3303 insertions(+), 116 deletions(-)
+ 17 files changed, 3364 insertions(+), 116 deletions(-)
  create mode 100644 packages/frontend/src/backend/stickerPacks.ts
  create mode 100644 packages/frontend/src/components/StickerPacks/ManageStickers.tsx
  create mode 100644 packages/frontend/src/components/StickerPacks/index.tsx
@@ -439,10 +439,10 @@ index 3e76a2c458e5d678daae7219ece178ccfa8408c5..3d1229506136dcd8d7cd7b7617659442
            <DesktopSettingsSwitch
 diff --git a/packages/frontend/src/components/StickerPacks/ManageStickers.tsx b/packages/frontend/src/components/StickerPacks/ManageStickers.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..5e890037f1801107c88f2107a699c8a4fa12b8a5
+index 0000000000000000000000000000000000000000..ffa6f567c6ea571ecca943d8b16f33275cbb98c6
 --- /dev/null
 +++ b/packages/frontend/src/components/StickerPacks/ManageStickers.tsx
-@@ -0,0 +1,1298 @@
+@@ -0,0 +1,1308 @@
 +import React, {
 +  useCallback,
 +  useContext,
@@ -1467,12 +1467,15 @@ index 0000000000000000000000000000000000000000..5e890037f1801107c88f2107a699c8a4
 +              <div className={styles.toolbar}>{toolbarActions}</div>
 +            </div>
 +          ) : (
-+            <div className={styles.toolbar}>{toolbarActions}</div>
++            // stays at the top while the packs scroll under it
++            <div className={classNames(styles.toolbar, styles.topBar)}>
++              {toolbarActions}
++            </div>
 +          )}
 +          {tip}
 +
 +          {recent.length > 0 && (
-+            <section className={styles.pack}>
++            <section className={styles.source}>
 +              <div className={styles.packHeader}>
 +                {sectionToggle(
 +                  `${accountId}:recent`,
@@ -1516,7 +1519,7 @@ index 0000000000000000000000000000000000000000..5e890037f1801107c88f2107a699c8a4
 +          )}
 +
 +          {others.length > 0 && (
-+            <section className={styles.pack}>
++            <section className={styles.source}>
 +              <div className={styles.packHeader}>
 +                {sectionToggle(
 +                  `${accountId}:others`,
@@ -1609,6 +1612,13 @@ index 0000000000000000000000000000000000000000..5e890037f1801107c88f2107a699c8a4
 +            <div className={styles.loading}>
 +              <Spinner size={32} />
 +            </div>
++          )}
++
++          {packs != null && packs.length > 0 && (
++            <h3 className={styles.listHeading}>
++              {tx('sticker_packs_your_packs')}
++              <span className={styles.packCount}>{packs.length}</span>
++            </h3>
 +          )}
 +
 +          {packs?.map(pack => {
@@ -2361,10 +2371,10 @@ index 0000000000000000000000000000000000000000..4c1c5d0d28e740bb62e7179f5544423a
 +}
 diff --git a/packages/frontend/src/components/StickerPacks/styles.module.scss b/packages/frontend/src/components/StickerPacks/styles.module.scss
 new file mode 100644
-index 0000000000000000000000000000000000000000..776d71e9914691645c1b88ea456fff04468bbc46
+index 0000000000000000000000000000000000000000..b36a2214367f731485952d70719a14e30b7355f4
 --- /dev/null
 +++ b/packages/frontend/src/components/StickerPacks/styles.module.scss
-@@ -0,0 +1,656 @@
+@@ -0,0 +1,707 @@
 +// Manage Stickers dialog
 +
 +// takes the drops; fills the body so empty space below the packs counts too
@@ -2378,6 +2388,33 @@ index 0000000000000000000000000000000000000000..776d71e9914691645c1b88ea456fff04
 +  align-items: center;
 +  gap: 8px;
 +  padding: 12px 16px;
++}
++
++// the toolbar once there are packs: pinned while they scroll under it
++.topBar {
++  position: sticky;
++  z-index: 3;
++  top: 0;
++  margin-bottom: 8px;
++  border-bottom: 1px solid var(--separatorColor);
++  background: var(--bgPrimary);
++}
++
++// "Your Packs", like a settings section heading
++.listHeading {
++  display: flex;
++  align-items: baseline;
++  gap: 8px;
++  margin: 16px 20px 8px;
++  font-size: 1em;
++}
++
++// From Your Chats / From Your Other Profiles: plain rows, as in settings
++.source {
++  position: relative;
++  margin: 0 12px;
++  padding: 2px 0 6px;
++  border-bottom: 1px solid var(--separatorColor);
 +}
 +
 +.busy {
@@ -2396,17 +2433,19 @@ index 0000000000000000000000000000000000000000..776d71e9914691645c1b88ea456fff04
 +
 +.toolButton {
 +  flex-shrink: 0;
-+  padding: 6px 12px;
++  // the app's secondary button (components/Button), a size smaller
++  padding: 6px 14px;
 +  border: 1px solid var(--separatorColor);
-+  border-radius: 16px;
-+  background: transparent;
-+  color: var(--colorPrimary);
++  border-radius: 10px;
++  background: var(--buttonSecondaryBackground);
++  color: var(--buttonSecondaryText);
 +  font: inherit;
++  font-weight: 600;
 +  cursor: pointer;
 +
 +  &:hover,
 +  &:focus-visible {
-+    background: var(--chatListItemBgHover);
++    background: var(--buttonSecondaryHover);
 +  }
 +
 +  &:disabled {
@@ -2437,10 +2476,11 @@ index 0000000000000000000000000000000000000000..776d71e9914691645c1b88ea456fff04
 +
 +.pack {
 +  position: relative;
-+  margin: 0 8px 8px;
-+  padding: 8px;
-+  border: 2px solid transparent;
-+  border-radius: 8px;
++  margin: 0 12px 12px;
++  padding: 6px 8px 10px;
++  border: 1px solid var(--separatorColor);
++  border-radius: 12px;
++  background: var(--bgPrimary);
 +
 +  // "Manage" from a pack card lands here
 +  &.highlight {
@@ -2456,8 +2496,9 @@ index 0000000000000000000000000000000000000000..776d71e9914691645c1b88ea456fff04
 +}
 +
 +.dropTarget {
-+  border-color: var(--colorPrimary);
-+  border-style: dashed;
++  // an outline, so the highlight doesn't shift the layout
++  outline: 2px dashed var(--colorPrimary);
++  outline-offset: -1px;
 +}
 +
 +// what a drop there does ("Move to Favorites"): on the pack's top edge, and
@@ -2476,8 +2517,8 @@ index 0000000000000000000000000000000000000000..776d71e9914691645c1b88ea456fff04
 +}
 +
 +.dropPill {
-+  // from the content box up onto the border (8px padding, 2px border)
-+  transform: translateY(-22px);
++  // from the content box up onto the border (6px padding, 1px border)
++  transform: translateY(-17px);
 +  padding: 2px 10px;
 +  border-radius: 12px;
 +  background: var(--buttonPrimaryBackground);
@@ -2505,11 +2546,11 @@ index 0000000000000000000000000000000000000000..776d71e9914691645c1b88ea456fff04
 +}
 +
 +.pack.insertBefore::before {
-+  top: -7px;
++  top: -8px;
 +}
 +
 +.pack.insertAfter::before {
-+  bottom: -7px;
++  bottom: -8px;
 +}
 +
 +.sticker.insertBefore::before,
@@ -2528,14 +2569,15 @@ index 0000000000000000000000000000000000000000..776d71e9914691645c1b88ea456fff04
 +}
 +
 +.newPackZone {
-+  margin: 0 8px 8px;
++  margin: 0 12px 12px;
 +  padding: 20px;
 +  border: 2px dashed var(--separatorColor);
-+  border-radius: 8px;
++  border-radius: 12px;
 +  color: var(--contactEmailColor);
 +  text-align: center;
 +
 +  &.dropTarget {
++    outline: none;
 +    border-color: var(--colorPrimary);
 +    color: var(--colorPrimary);
 +  }
@@ -2546,9 +2588,22 @@ index 0000000000000000000000000000000000000000..776d71e9914691645c1b88ea456fff04
 +  align-items: center;
 +  justify-content: center;
 +  flex-shrink: 0;
-+  min-width: 44px;
++  min-width: 24px;
 +  min-height: 44px;
 +  color: var(--contactEmailColor);
++  opacity: 0.5;
++  transition: opacity 0.15s;
++
++  .pack:hover &,
++  &:focus-visible {
++    opacity: 1;
++  }
++
++  // a finger needs the full target, and there is no hover to reveal it
++  @media (pointer: coarse) {
++    min-width: 44px;
++    opacity: 1;
++  }
 +  cursor: grab;
 +  -webkit-touch-callout: none;
 +  user-select: none;
@@ -2599,8 +2654,8 @@ index 0000000000000000000000000000000000000000..776d71e9914691645c1b88ea456fff04
 +.packHeader {
 +  display: flex;
 +  align-items: center;
-+  gap: 8px;
-+  padding: 0 4px 6px;
++  gap: 4px;
++  padding-bottom: 4px;
 +}
 +
 +.packName {
@@ -2618,20 +2673,25 @@ index 0000000000000000000000000000000000000000..776d71e9914691645c1b88ea456fff04
 +}
 +
 +.grid {
-+  display: flex;
-+  flex-wrap: wrap;
++  // square cells that fill the row, as in the sticker picker
++  display: grid;
++  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
 +  gap: 4px;
 +  min-height: 48px;
 +}
 +
 +.recent {
-+  flex-wrap: nowrap;
++  display: flex;
 +  overflow-x: auto;
 +}
 +
 +.sticker {
 +  position: relative;
++  display: flex;
 +  flex-shrink: 0;
++  align-items: center;
++  justify-content: center;
++  aspect-ratio: 1;
 +  padding: 4px;
 +  border: none;
 +  border-radius: 8px;
@@ -2649,11 +2709,12 @@ index 0000000000000000000000000000000000000000..776d71e9914691645c1b88ea456fff04
 +
 +.emojiBadge {
 +  position: absolute;
-+  right: 0;
-+  bottom: 0;
-+  padding: 0 3px;
++  right: 2px;
++  bottom: 2px;
++  padding: 0 4px;
 +  border-radius: 8px;
 +  background: var(--bgPrimary);
++  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 +  font-size: 0.8em;
 +  line-height: 1.4;
 +  pointer-events: none;
@@ -2977,7 +3038,7 @@ index 0000000000000000000000000000000000000000..776d71e9914691645c1b88ea456fff04
 +// one-time gesture tip
 +
 +.getStarted {
-+  margin: 8px;
++  margin: 12px;
 +  padding: 16px;
 +  border-radius: 12px;
 +  background: color-mix(in srgb, var(--colorPrimary) 8%, var(--bgPrimary));
@@ -2992,7 +3053,7 @@ index 0000000000000000000000000000000000000000..776d71e9914691645c1b88ea456fff04
 +  display: flex;
 +  align-items: center;
 +  gap: 8px;
-+  margin: 0 8px 8px;
++  margin: 0 12px 8px;
 +  padding: 8px 8px 8px 12px;
 +  border-radius: 8px;
 +  background: color-mix(in srgb, var(--colorPrimary) 8%, var(--bgPrimary));

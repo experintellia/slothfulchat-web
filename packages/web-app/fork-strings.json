@@ -58,6 +58,9 @@
   "sticker_packs_new_ellipsis": {
     "message": "New Pack…"
   },
+  "sticker_packs_your_packs": {
+    "message": "Your Packs"
+  },
   "sticker_packs_get_started": {
     "message": "Get stickers"
   },
