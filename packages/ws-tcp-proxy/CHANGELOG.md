@@ -1,5 +1,9 @@
 # Changelog
 
+- **Security: `ws` 8.23.** Fixes a way for a client to exhaust the proxy's
+  memory by flooding it with pings. Update if your proxy is reachable from
+  the internet.
+
 ## 0.9.1 — 2026-08-15
 
 - Same app as 0.9.0, re-released because 0.9.0's packages never reached npm:
