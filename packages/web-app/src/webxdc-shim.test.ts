@@ -13,19 +13,22 @@ const cfg: ShimConfig = {
   sendUpdateMaxSize: 128000,
   isAppSender: false,
   isBroadcast: false,
+  memberList: false,
 }
 
 /** A frame whose parent records what it is sent; `from` delivers a message. */
-function frame() {
+function frame(over: Partial<ShimConfig> = {}) {
   const sent: any[] = []
   const listeners: Record<string, ((e: any) => void)[]> = {}
   const parent = { postMessage: (m: any, origin: string) => sent.push({ ...m, origin }) }
   const location = { href: 'https://abcm1.webxdc.chat.example/index.html', origin: 'https://abcm1.webxdc.chat.example' }
   const w: any = { parent, location, addEventListener: (t: string, f: any) => (listeners[t] ??= []).push(f) }
-  webxdcShim(cfg, w)
+  const sw: any[] = []
+  w.navigator = { serviceWorker: { addEventListener: (_: string, f: any) => sw.push(f), startMessages() {} } }
+  webxdcShim({ ...cfg, ...over }, w)
   const from = (source: any, origin: string, data: any) => listeners.message.forEach(f => f({ source, origin, data }))
   const reply = (id: number, result: unknown) => from(parent, APP, { webxdc: 'reply', id, result })
-  return { w, sent, parent, from, reply, listeners }
+  return { w, sent, parent, from, reply, listeners, sw }
 }
 const tick = () => new Promise(r => setTimeout(r, 0))
 
@@ -92,6 +95,29 @@ test('a stale reply from before a reload cannot settle a new request', async () 
   await tick()
   assert.equal(ready, false)
   assert.notEqual(before.sent[0].id, after.sent[0].id)
+})
+
+test('getMemberList exists only when switched on', async () => {
+  assert.equal('getMemberList' in frame().w.webxdc, false)
+  const { w, sent, reply } = frame({ memberList: true })
+  const list = w.webxdc.getMemberList()
+  assert.deepEqual(sent, [{ webxdc: 'getMemberList', id: sent[0].id, origin: APP }])
+  reply(sent[0].id, [['abc', 'Alice']])
+  assert.deepEqual(await list, [['abc', 'Alice']])
+})
+
+test('avatars are fetched one at a time, a missing one does not stop the rest', async () => {
+  const { sent, from, reply, parent, sw } = frame()
+  const got: any[] = []
+  for (const id of ['a', 'b']) sw[0]({ data: { webxdcAvatar: id }, ports: [{ postMessage: (m: any) => got.push(m) }] })
+  await tick()
+  assert.deepEqual(sent.map(s => [s.webxdc, s.userId]), [['getAvatar', 'a']])
+  from(parent, APP, { webxdc: 'reply', id: sent[0].id, error: 'member has no avatar' })
+  await tick()
+  assert.equal(sent[1].userId, 'b')
+  reply(sent[1].id, 'aGk=')
+  await tick()
+  assert.deepEqual(got, [null, 'aGk='])
 })
 
 test('sendToChat validates like upstream and posts base64', async () => {

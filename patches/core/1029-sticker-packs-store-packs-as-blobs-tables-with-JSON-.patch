@@ -55,7 +55,7 @@ upstream's storage instead of keeping both.
  create mode 100644 src/sticker_packs/sticker_packs_tests.rs
 
 diff --git a/deltachat-jsonrpc/src/api.rs b/deltachat-jsonrpc/src/api.rs
-index fe585cf2f1bacfd85b674c051089fd13317f6543..9c82304378a099cc1163d01bf26640c16871811d 100644
+index 449e2821ed8ff70ac9ab5bc76f9c71fc8b11df04..2c00a6c7ae8d40a2f6ad0caedd50d34dc15173dd 100644
 --- a/deltachat-jsonrpc/src/api.rs
 +++ b/deltachat-jsonrpc/src/api.rs
 @@ -34,13 +34,13 @@
@@ -84,7 +84,7 @@ index fe585cf2f1bacfd85b674c051089fd13317f6543..9c82304378a099cc1163d01bf26640c1
  use types::notify_state::JsonrpcNotifyState;
  use types::provider_info::ProviderInfo;
  use types::reactions::JsonrpcReactions;
-@@ -2617,6 +2619,9 @@ async fn misc_get_sticker_folder(&self, account_id: u32) -> Result<String> {
+@@ -2633,6 +2635,9 @@ async fn misc_get_sticker_folder(&self, account_id: u32) -> Result<String> {
      }
  
      /// Saves a sticker to a collection/folder in the account's sticker folder.
@@ -94,7 +94,7 @@ index fe585cf2f1bacfd85b674c051089fd13317f6543..9c82304378a099cc1163d01bf26640c1
      async fn misc_save_sticker(
          &self,
          account_id: u32,
-@@ -2624,84 +2629,172 @@ async fn misc_save_sticker(
+@@ -2640,84 +2645,172 @@ async fn misc_save_sticker(
          collection: String,
      ) -> Result<()> {
          let ctx = self.get_context(account_id).await?;

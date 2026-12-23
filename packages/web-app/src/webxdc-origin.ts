@@ -10,6 +10,11 @@
  * caddy/routes.caddy, Caddyfile.dev and serve.mjs. */
 export const HOST_FILES = ['/webxdc-host.html', '/webxdc-host.js', '/webxdc-sw.js']
 
+/** Fork-only (WEBXDC.md): core's virtual directory of member avatars,
+ * `<dir><userId>.jpg`, the id being the hash selfAddr uses. */
+export const AVATAR_DIR = '__webxdc__/avatar/'
+export const AVATAR_ID = /^[0-9a-f]{64}$/
+
 /** Cache API bucket on a webxdc origin holding the unzipped app. */
 export const XDC_CACHE = 'webxdc-app'
 

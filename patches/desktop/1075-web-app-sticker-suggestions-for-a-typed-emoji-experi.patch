@@ -110,7 +110,7 @@ index cad4f00e8cf47972f81a1b81c075cd05d0c507e9..e00e8b9925b85e7dc2c34f6a4b330a0c
 +  }
 +}
 diff --git a/packages/frontend/src/components/Settings/ExperimentalFeatures.tsx b/packages/frontend/src/components/Settings/ExperimentalFeatures.tsx
-index 9b8da709eaf9ddb30f3ecbab00ee4c9bcbd55bf4..a27ea71726b9232faef19ff760952751d2637061 100644
+index 6ccb49965ab0bb39889e87e2013b830d9a875719..9339ff1b903b1982f85249331d987f1c60235a07 100644
 --- a/packages/frontend/src/components/Settings/ExperimentalFeatures.tsx
 +++ b/packages/frontend/src/components/Settings/ExperimentalFeatures.tsx
 @@ -86,6 +86,12 @@ export function ExperimentalFeatures() {
@@ -623,10 +623,10 @@ index 0000000000000000000000000000000000000000..96f7e716387d115cb14ecdc76b7e80f7
 +  })
 +})
 diff --git a/packages/shared/shared-types.d.ts b/packages/shared/shared-types.d.ts
-index 3f9427aaba98c4cedcba68eb8e30a9da4c3b6914..190a9e9d88ab7ca17336eea464fabdd57889244f 100644
+index a25e0af42301fe8e75cde73fe55f670affc764e9..597dcb5c75fb7e55d973e7403a510f9c76c321bb 100644
 --- a/packages/shared/shared-types.d.ts
 +++ b/packages/shared/shared-types.d.ts
-@@ -51,6 +51,8 @@ export interface DesktopSettingsType {
+@@ -53,6 +53,8 @@ export interface DesktopSettingsType {
    experimentalUnreadReadTime: boolean
    /** webapp: Telegram-style reply threads (reply badge, thread mode in the message list). Off by default (experimental). */
    experimentalReplyThreads: boolean
@@ -636,10 +636,10 @@ index 3f9427aaba98c4cedcba68eb8e30a9da4c3b6914..190a9e9d88ab7ca17336eea464fabdd5
    grammarCheck: boolean
    /** webapp: which checker: Harper (English only, runs on this device) or LanguageTool (sends the draft to the server below) */
 diff --git a/packages/shared/state.ts b/packages/shared/state.ts
-index 9625c4cae687f4101f052f275270931f157accac..c36e5b588c8a36e435c9741e0627571bc4a53761 100644
+index 2974efbeedd3e13da3849900a290c8ce5ea63c4d..c3432a393eb66867c9e9b6f13926539dfc5aa6ca 100644
 --- a/packages/shared/state.ts
 +++ b/packages/shared/state.ts
-@@ -20,6 +20,7 @@ export function getDefaultState(): DesktopSettingsType {
+@@ -21,6 +21,7 @@ export function getDefaultState(): DesktopSettingsType {
      experimentalCompletionMenu: true,
      experimentalUnreadReadTime: false,
      experimentalReplyThreads: false,

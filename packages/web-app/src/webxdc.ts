@@ -23,7 +23,7 @@
 import { unzipSync } from 'fflate'
 import type { Core, T } from '@slothfulchat/core-wasm'
 import { XDC_FRAME_CSS, el, overlayCard, scButton, showOnTop } from './ui-shared'
-import { appEntry, xdcOrigin, xdcPath, xdcSlug } from './webxdc-origin.ts'
+import { AVATAR_DIR, AVATAR_ID, appEntry, xdcOrigin, xdcPath, xdcSlug } from './webxdc-origin.ts'
 import { shimSource } from './webxdc-shim.ts'
 
 type Log = { warn(...a: unknown[]): void; error(...a: unknown[]): void }
@@ -65,6 +65,8 @@ type Deps = {
   persist: boolean
   /** the "warn before opening webxdc apps" setting */
   warn: () => Promise<boolean>
+  /** the experimental "webxdc apps can see chat members" setting */
+  memberList: () => Promise<boolean>
   /** a link an app handed out: mailto:, invites, web links (runtime openAppLink) */
   openLink: (url: string, accountId: number) => void
 }
@@ -356,14 +358,16 @@ export class WebxdcManager {
       sendUpdateMaxSize: info.sendUpdateMaxSize,
       isAppSender: info.isAppSender,
       isBroadcast: info.isBroadcast,
+      memberList: await this.d.memberList(),
     })
     let total = 0
     const entries = unzipSync(await this.d.getCore().fsRead(file), {
       filter: f => {
         total += f.originalSize
         if (total > MAX_UNPACKED) throw new Error('it is larger than 256 MB unpacked')
-        // ours replaces the archive's, under every spelling of the name
-        return !f.name.endsWith('/') && xdcPath(f.name, false) !== 'webxdc.js'
+        // ours replace the archive's, under every spelling of the name
+        const path = xdcPath(f.name, false)
+        return !f.name.endsWith('/') && path !== 'webxdc.js' && !path?.startsWith(AVATAR_DIR)
       },
     })
     entries['webxdc.js'] = new TextEncoder().encode(shim)
@@ -520,6 +524,15 @@ export class WebxdcManager {
       } else if (d.webxdc === 'sendUpdate') {
         if (typeof d.update !== 'string') throw new Error('update must be a JSON string')
         reply(await this.rpc.sendWebxdcStatusUpdate(accountId, msgId, d.update, ''))
+      } else if (d.webxdc === 'getMemberList') {
+        // checked here too: the app can post this without our webxdc.js
+        if (!(await this.d.memberList())) throw new Error('the member list is switched off')
+        reply(await this.rpc.getWebxdcMemberlist(accountId, msgId))
+      } else if (d.webxdc === 'getAvatar') {
+        // Always on: it takes the member's id, which an app learns from the
+        // member's own updates. Never hand an app more than the one it named.
+        if (!AVATAR_ID.test(d.userId)) throw new Error('bad user id')
+        reply(await this.rpc.getWebxdcBlob(accountId, msgId, `${AVATAR_DIR}${d.userId}.jpg`))
       } else if (d.webxdc === 'sendToChat') {
         const f = d.file
         if (f != null && (typeof f.file_name !== 'string' || typeof f.file_content !== 'string')) {
