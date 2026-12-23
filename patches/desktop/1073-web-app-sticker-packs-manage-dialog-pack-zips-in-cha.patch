@@ -83,7 +83,7 @@ Later additions:
  .../StickerPacks/ManageStickers.tsx           | 1308 +++++++++++++++++
  .../src/components/StickerPacks/index.tsx     |  581 ++++++++
  .../src/components/StickerPacks/order.ts      |   25 +
- .../StickerPacks/styles.module.scss           |  719 +++++++++
+ .../StickerPacks/styles.module.scss           |  733 +++++++++
  .../attachment/messageAttachment.tsx          |   40 +-
  .../composer/EmojiAndStickerPicker.tsx        |  400 ++++-
  .../src/components/composer/recentStickers.ts |   75 +
@@ -91,7 +91,7 @@ Later additions:
  .../src/components/message/Message.tsx        |   23 +-
  .../frontend/src/tests/recentStickers.test.ts |   58 +
  .../frontend/src/tests/stickerOrder.test.ts   |   25 +
- 17 files changed, 3376 insertions(+), 116 deletions(-)
+ 17 files changed, 3390 insertions(+), 116 deletions(-)
  create mode 100644 packages/frontend/src/backend/stickerPacks.ts
  create mode 100644 packages/frontend/src/components/StickerPacks/ManageStickers.tsx
  create mode 100644 packages/frontend/src/components/StickerPacks/index.tsx
@@ -1753,7 +1753,7 @@ index 0000000000000000000000000000000000000000..ffa6f567c6ea571ecca943d8b16f3327
 +}
 diff --git a/packages/frontend/src/components/StickerPacks/index.tsx b/packages/frontend/src/components/StickerPacks/index.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..41e886f8f02e9de2b40f6043b23c9a3b3980ebb6
+index 0000000000000000000000000000000000000000..ae535dd7341dbe48d474bf808a33898c9656f1c5
 --- /dev/null
 +++ b/packages/frontend/src/components/StickerPacks/index.tsx
 @@ -0,0 +1,581 @@
@@ -2291,8 +2291,8 @@ index 0000000000000000000000000000000000000000..41e886f8f02e9de2b40f6043b23c9a3b
 +      dataTestid='edit-sticker-emojis'
 +    >
 +      <DialogHeader title={tx('sticker_packs_edit_emojis_title')} />
-+      <DialogBody>
-+        <DialogContent>
++      <DialogBody className={styles.emojiDialogBody}>
++        <DialogContent className={styles.emojiDialogContent}>
 +          <div className={styles.hint}>{tx('sticker_packs_emojis_hint')}</div>
 +          <div className={styles.hint} aria-live='polite'>
 +            {tx('sticker_packs_emoji_count', [
@@ -2371,10 +2371,10 @@ index 0000000000000000000000000000000000000000..4c1c5d0d28e740bb62e7179f5544423a
 +}
 diff --git a/packages/frontend/src/components/StickerPacks/styles.module.scss b/packages/frontend/src/components/StickerPacks/styles.module.scss
 new file mode 100644
-index 0000000000000000000000000000000000000000..ae08e7a6f29ad7194ef16a703dcd010c0c745869
+index 0000000000000000000000000000000000000000..e36b3554147044c31023efa6af83c67d0f597d72
 --- /dev/null
 +++ b/packages/frontend/src/components/StickerPacks/styles.module.scss
-@@ -0,0 +1,719 @@
+@@ -0,0 +1,733 @@
 +// Manage Stickers dialog
 +
 +// takes the drops; fills the body so empty space below the packs counts too
@@ -2740,9 +2740,23 @@ index 0000000000000000000000000000000000000000..ae08e7a6f29ad7194ef16a703dcd010c
 +  padding: 8px 0;
 +}
 +
-+// Edit Emojis: the picker fills the width (full), at this height
++// Edit Emojis: the picker fills the width (full) and, in the full-screen
++// phone dialog, the height left under the chips (360px at least)
++.emojiDialogBody {
++  display: flex;
++  flex-direction: column;
++}
++
++.emojiDialogContent {
++  display: flex;
++  flex-direction: column;
++  flex-grow: 1;
++}
++
 +.emojiPickerBox {
-+  height: 360px;
++  // basis 0: the emoji list (thousands of px) must not size the box
++  flex: 1 1 0;
++  min-height: 360px;
 +}
 +
 +.emojiChip {
