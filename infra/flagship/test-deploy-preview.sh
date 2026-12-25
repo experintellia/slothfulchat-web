@@ -175,6 +175,14 @@ web.slothful.chat {
 	root * {args[1]}
 	file_server
 }'
+# `respond 404` is fine, a response written in the config is not: `redir` is
+# the same handler with a Location header.
+hostile 'respond with a body' '{args[0]} {
+	respond "<script>evil()</script>" 200
+}'
+hostile 'a redirect' '{args[0]} {
+	redir https://evil.example
+}'
 # A header is NOT confined to the host that sends it: a cookie scoped to the
 # parent domain lands on next, prod and every sibling slot. Allowing the
 # `headers` handler is why the header NAMES are allowlisted too.

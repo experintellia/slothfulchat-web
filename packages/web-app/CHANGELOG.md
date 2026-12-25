@@ -3,6 +3,24 @@
 - **Restoring a backup with many files is faster.** A backup with thousands
   of pictures can restore in about half the time; backups with few files are
   unchanged.
+- **Sticker packs.** Sticker pack zips you receive (for example from
+  StickersBot) show up as a pack you can add with one tap, and the new
+  Manage Stickers dialog lets you create, rename, export and rearrange packs,
+  save stickers from your chats and copy packs from your other profiles.
+  Packs are now part of your backups. Look through a received pack before
+  adding it, and see and edit which emojis each sticker stands for.
+- **Stickers are easier to organize and reach.** Reorder packs and stickers
+  by dragging (also on phones, with auto-scroll) or from the menus, collapse
+  packs, and find your recently sent stickers first in the sticker tab.
+  Animated stickers only play while you can see them.
+- **Sticker suggestions (experimental).** Turn it on in Settings →
+  Experimental to get your matching stickers offered when you type a single
+  emoji.
+- **Bot links in HTML messages work.** Links like StickersBot's "download
+  this pack" no longer fail with "QR code could not be decoded"; they put the
+  bot command into the chat's message box for you to send.
+- **Opening file attachments works again.** Clicking a file such as a PDF
+  or a zip in a chat did nothing; it now opens or downloads the file.
 - **Check spelling before sending (experimental).** With the grammar checker
   on, a new switch in Settings → Experimental holds a message back while it
   still has underlined mistakes. Send then tells you why; Ctrl+click or
@@ -10,6 +28,11 @@
 - **Write to the developer right away.** "Sloth (Slothful.chat Developer)" in
   New Chat now opens the chat immediately, instead of waiting for an invite
   handshake to finish first.
+- **Webxdc apps run.** Tap "Start" on an app in a chat and it opens in its
+  own window (full screen on a phone), walled off from your chats and from
+  other apps, with updates shared live — realtime games and tools included.
+  The server has to support it (see SELFHOSTING.md). You are warned before a
+  new app runs the first time; Settings › Chats can turn that off.
 - **Click a reaction to react the same way.** Clicking a reaction under a
   message adds that emoji as your reaction, or removes it if it's yours. Who
   reacted with what is now listed at the end of Message Info.
@@ -26,6 +49,10 @@
   with suggested fixes. Pick Harper, which checks English right on your
   device (a one-time ~15 MB download), or LanguageTool for more languages,
   on languagetool.org or a server you run yourself — your text is sent there.
+- **Webxdc apps can show who is in the chat** (experimental, this app only).
+  Turn on "Webxdc apps can see chat members" in Settings → Experimental to
+  give apps the member list. Nicknames you gave your contacts stay private.
+  Profile pictures of members who used an app work without it.
 - **Long bios and group descriptions fold away.** A bot that lists all its
   commands in its bio no longer pushes the rest of its profile off-screen;
   bios and group or channel descriptions show 8 lines with a "Show more" link,

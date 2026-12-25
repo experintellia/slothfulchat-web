@@ -110,6 +110,7 @@ cfg_path, dist_root, host = sys.argv[1:4]
 # never done.
 ALLOWED_HANDLERS = {
     "subroute", "vars", "encode", "error", "file_server", "rewrite",
+    "static_response",  # `respond 404`, status only — checked in walk()
     "headers",  # `header` — see ALLOWED_HEADERS
 }
 # Allowing the `headers` handler is NOT enough on its own: a response header is
@@ -135,6 +136,7 @@ ALLOWED_HANDLERS = {
 # slot's own frame-ancestors back off, which is the one thing this file exists
 # to guarantee. Only the Server banner may be deleted.
 ALLOWED_SET_HEADERS = {
+    "connection-allowlist",  # webxdc origins: no connection but to themselves
     "content-security-policy",
     "referrer-policy",
     "x-content-type-options",
@@ -180,6 +182,9 @@ def walk(node):
             reject("uses the %r handler" % handler)
         if handler == "file_server" and "browse" in node:
             reject("enables file_server browse — it would index the whole slot")
+        if handler == "static_response":
+            # A bare status: no body, and no headers past ALLOWED_SET_HEADERS.
+            keys_within(node, {"handler", "status_code"}, "respond")
         if handler == "headers":
             # Only response headers, and only the ones routes.caddy sends. A
             # `request_header` directive would put a "request" key here instead;

@@ -28,6 +28,7 @@ const G = mkdtempSync(join(tmpdir(), 'selfhost-caddy-'))
 mkdirSync(join(G, 'web'))
 writeFileSync(join(G, 'web', 'index.html'), 'app')
 writeFileSync(join(G, 'web', 'html-email.html'), 'viewer')
+writeFileSync(join(G, 'web', 'webxdc-host.html'), 'host')
 writeFileSync(join(G, 'routes.caddy'), readFileSync(join(caddyDir, 'routes.caddy')))
 // Exactly the edits an operator makes, plus a global block pinning http_port to
 // our port so the hostname sites serve plain HTTP (no certs in a self-test).
@@ -51,9 +52,9 @@ caddy.on('exit', code => {
   }
 })
 
-const fetchPath = path =>
+const fetchPath = (path, host = HOST) =>
   new Promise((resolve, reject) => {
-    get({ host: '127.0.0.1', port: PORT, path, headers: { host: HOST } }, res => {
+    get({ host: '127.0.0.1', port: PORT, path, headers: { host } }, res => {
       let body = ''
       res.setEncoding('utf8')
       res.on('data', c => (body += c))
@@ -73,7 +74,11 @@ try {
   }
 
   const app = await fetchPath('/index.html')
-  assert.equal(app.headers['content-security-policy'], "frame-ancestors 'none'")
+  // frame-src: the header twin of the <meta> narrowing src/webxdc.ts adds
+  assert.equal(
+    app.headers['content-security-policy'],
+    `frame-ancestors 'none'; frame-src https://${HOST}/html-email.html https://*.webxdc.${HOST}`
+  )
   assert.equal(app.headers['x-frame-options'], 'DENY')
 
   const viewer = await fetchPath('/html-email.html')
@@ -82,6 +87,12 @@ try {
   // the shared headers must survive the split into two header blocks
   assert.equal(viewer.headers['x-content-type-options'], 'nosniff')
   assert.equal(viewer.headers['referrer-policy'], 'no-referrer')
+
+  // a webxdc origin: framed by the app only, connecting to nothing but itself
+  const xdc = await fetchPath('/webxdc-host.html', `abc1.webxdc.${HOST}`)
+  assert.equal(xdc.status, 200)
+  assert.equal(xdc.headers['content-security-policy'], `frame-ancestors https://${HOST}`)
+  assert.equal(xdc.headers['connection-allowlist'], '(response-origin)')
 
   console.log('PASS: frame policy per route')
 } finally {

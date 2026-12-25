@@ -94,6 +94,12 @@ exists:
   `fetch()`. Both transports live in `crates/tokio-wasm-shim` (`tokio::net`);
   the patches only wire core to them. SOCKS/shadowsocks proxying is stubbed
   out. `core/1002`, `core/1004`
+- **Realtime relay** — iroh runs unmodified on wasm (relay-only, over the
+  browser's WebSocket), but webxdc realtime channels learn their relay from
+  IMAP METADATA, which the webimap transport doesn't have, so those accounts
+  were stuck on n0's public relays. A new `iroh_relay` config names the relay
+  and wins over METADATA; the offline realtime e2e test points it at a local
+  `iroh-relay`. `core/1027`
 - **Backups** — file-based backup export/import reimplemented for the wasm
   VFS (sqlite-wasm-rs has no `sqlcipher_export`, so the database bytes are
   swapped at the VFS level; encrypted backups stay unsupported on wasm). The
@@ -125,6 +131,42 @@ exists:
 
 ## New features
 
+- **webxdc apps run in the browser** — upstream's browser edition can't run
+  them at all. Each app instance gets its own origin,
+  `<salt>m<msgId>.webxdc.<app-host>`, so the browser's same-origin policy walls
+  it off from the chat (whose origin holds the whole database) and from every
+  other app. The origin serves three static files: a bootstrap page the app
+  posts the unzipped `.xdc` into, and a service worker that serves it from the
+  Cache API with Electron's webxdc CSP set on every response at serve time
+  (so the app can't plant a CSP-less document in its own cache). A second
+  `<meta>` CSP pins the chat app's `frame-src` to this host's webxdc origins,
+  which is what stops an app from navigating its own frame off-site with data
+  in the URL. `webxdc.js` is upstream's Electron preload over `postMessage`
+  instead of IPC (with its update-replay race fixed). On a desktop each app
+  gets a window of its own (an app window in an installed PWA, a popup in a
+  browser); on phones and tablets it floats in the page, full screen on a
+  phone, where the back gesture closes it. Realtime channels work over iroh's
+  relay-only browser transport. Links an app opens go through the chat app
+  (web links are shown and asked about first). A risk notice comes before the
+  first start of each app, and a "Warn before opening webxdc apps" switch in
+  Settings › Chats turns it off; deleting a message, chat or account wipes
+  the apps' storage from inside their origins. The frontend already drives
+  `runtime.openWebxdc` and friends; the switch is the one desktop patch, the
+  realtime relay config the one core patch. See [WEBXDC.md](WEBXDC.md).
+  `packages/web-app/src/webxdc*.ts`, `desktop/1071`, `core/1027`
+- **webxdc member list and avatars** (experimental, not in upstream) — ports
+  Simon Laux's unmerged core branch `simon/webxdc-memberlist-and-avatars`:
+  `get_webxdc_memberlist` returns `(user id, display name)` for each chat
+  member with a key plus self, the user id being the per-app hash `selfAddr`
+  already uses, and `get_webxdc_blob` serves `__webxdc__/avatar/<id>.jpg` as
+  that member's profile image, so contact ids never reach the app. Two changes
+  from the branch: members go by the name they set themselves, never the
+  user's private nickname for them, and self by its display name, not the
+  localized "Me".
+  The app side exposes it as `webxdc.getMemberList()`, only with "Webxdc apps
+  can see chat members" switched on in Settings → Experimental, and serves an
+  avatar to any app that knows the member's id. Upstream candidate once the API
+  is agreed. `core/1028`, `desktop/1072`, `packages/web-app/src/webxdc*.ts`
 - **OpenRPC document for the JSON-RPC API** — one attribute. The
   `deltachat-jsonrpc` crate already enables yerpc's `openrpc` feature and
   every API type already derives `schemars::JsonSchema`, so the generator was
@@ -323,6 +365,52 @@ exists:
   gzip-bomb size cap) in both messages and the composer sticker picker (which
   now lists `.tgs` too). Mirrors ArcaneChat's animated-sticker support.
   `core/1011`, `core/1012`, `desktop/1014`, `desktop/1016`
+- **Sticker packs** — packs are stored by the core as rows in
+  `slothfulchat_sticker_packs` / `slothfulchat_stickers` that name ordinary,
+  deduplicated blobs, instead of upstream's loose files in
+  `<account>/stickers/<pack>/`. That puts them in backups and second-device
+  transfers (upstream's folder is in neither), makes saving a received
+  sticker free, and lets sending one skip the copy. Housekeeping keeps every
+  blob a pack names; `test_housekeeping_keeps_sticker_pack_blobs` fails if a
+  rebase drops that query. The tables are created with `IF NOT EXISTS`
+  outside the numbered migrations, like the reply index; old folder packs
+  move in on first use; `misc_get_stickers` / `misc_save_sticker` keep
+  working on top. New RPCs manage packs (create, rename, delete, add from
+  file or message, move, copy, remove), copy a pack from another profile,
+  and list recent chat stickers that are in no pack. Files are checked by
+  extension, magic bytes and size before they become stickers. FORK-ONLY:
+  if upstream implements packs, migrate to its storage.
+  The UI: the sticker tab gets a bottom bar like the emoji picker's
+  categories (each pack's first sticker; drop a sticker on one to move it
+  there) with Manage at its end; a Manage Stickers dialog (packs, drag and
+  drop between them — mouse, or rest a finger and drag on touch — image
+  files dropped in from other apps, Move/Copy to, add images, "Recently
+  Seen" chat stickers, packs of other profiles, export as zip, emojis per
+  sticker — read from StickersBot's `…+<emoji>.webp` file names, written
+  back on export, editable with the regular emoji picker); in chats, a received zip holding a pack
+  (StickersBot's `<title>/<files>` layout, or flat) shows as a pack card
+  with four stickers whose preview and "Add" button open the whole pack
+  (big preview per sticker) before adding — checked in the web runtime only
+  for downloaded zips up to 15 MiB, once in view, one at a time, cached;
+  the empty sticker tab links the Public Bots directory pre-searched for
+  "sticker" (hidden with the other community suggestions). Backup export
+  notes that other Delta Chat apps don't restore sticker packs.
+  Packs and stickers keep a user order (position columns, reorder RPCs):
+  reorder by drag or from the menus; drop zones say what a drop will do; a
+  zip dropped on a pack fills that pack; touch drags auto-scroll; packs
+  collapse; the sticker tab has a "Recently Used" row (per account, in
+  localStorage) and remembers the last tab. Animated stickers play only
+  while on screen (`desktop/1014`).
+  `core/1029`, `desktop/1073`
+- **Sticker suggestions** (opt-in: Settings → Experimental → Composer) —
+  when the message is exactly one emoji, a strip above the input shows the
+  stickers tagged with it; tapping one sends it and clears the input, but
+  only if the input still holds just that emoji. Keyboard: ↑ selects a
+  sticker (focus stays in the input), ←/→ and Home/End move, Enter or Tab
+  send it, ↓ or Esc go back — so Enter without a selection still sends the
+  emoji as text. Also fixes `useDraft`
+  building a second draft edit in the same event from a stale snapshot.
+  `desktop/1075`
 - **Export Chat** — the three-dot menu exports the open chat as a
   Telegram-style zip: a standalone `index.html` viewer that renders the chat
   with the app's own stylesheets and message markup (embedded JSON data +
@@ -765,6 +853,14 @@ need fork code (webimap, chunked downloads, the wasm port) are in 1000 and up.
   same window were lost; and the grouped "N new messages" notification counted
   messages from muted chats, which were only filtered out of the ungrouped
   path. `desktop/0009`
+- `mailto:` links without an address (`mailto:?body=…`, how bots such as
+  StickersBot offer commands in their HTML messages) failed with "QR code
+  could not be decoded": processQr asked core's `checkQr`, which only parses
+  a mailto: with an address, before checking for mailto: at all. They now go
+  to the mailto handler first, which asks which chat to draft the body in.
+  When the link is in an HTML message, the viewer's relay also passes the
+  message id and the body is drafted straight into that message's chat (the
+  user still sends it). `desktop/0010`, `desktop/1074`
 
 ## UI & mobile polish
 
@@ -858,7 +954,7 @@ need fork code (webimap, chunked downloads, the wasm port) are in 1000 and up.
   transfer flow (iroh doesn't run in browsers yet), and the experimental
   "Enable Webxdc Devtools" switch (it only toggles Electron's DevTools on a
   webxdc iframe — a browser's built-in dev tools can't be gated by the app,
-  and webxdc apps don't run in this build anyway). `desktop/1000`,
+  and they inspect webxdc frames anyway). `desktop/1000`,
   `desktop/1021`; the second-device entry points are hidden by
   `packages/web-app/static/overrides.css`, not a patch
 - **Long message text is stored in full** — core truncates message text to
@@ -885,8 +981,9 @@ need fork code (webimap, chunked downloads, the wasm port) are in 1000 and up.
 Deliberate omissions — postponed, not rejected. [DESCOPED.md](DESCOPED.md) has
 the full table with what re-enabling each one would take.
 
-- **webxdc apps** — not in upstream's browser edition either; needs a
-  sandboxed iframe host on a separate origin (planned, see issue #2).
+- **The webxdc maps integration** — webxdc apps run, realtime channels
+  included (see "New features"), but maps.xdc needs core's HTTP for its
+  tiles, which is stubbed; maps will be done differently anyway.
 - **Second-device / multi-device backup transfer** — the UI is hidden
   (`packages/web-app/static/overrides.css`) because it *cannot* work here: browser iroh is relay-only
   with no LAN connectivity, and Delta Chat's backup transfer is

@@ -42,7 +42,9 @@ import {
 import { tempRemovalPath } from './temp-paths.ts'
 import { initDiagnostics } from './diagnostics'
 import { initChatExport } from './chat-export'
+import { initStickerPacks } from './sticker-packs'
 import { applyTxOverlay, initTranslationEditor, localeDir } from './translation-editor'
+import { WebxdcManager, type OpenParams } from './webxdc'
 
 // earliest boot milestone we control: our runtime bundle has finished loading
 perf.boot('runtime-eval')
@@ -108,6 +110,10 @@ function getDefaultSettings() {
     hideNewChatSuggestions: false,
     publicBotsRemoteLoadConsent: false,
     stripTrackingLinks: true,
+    // the notice before each new webxdc app's first start (webxdc.ts)
+    webxdcWarning: true,
+    // webxdc.getMemberList (webxdc.ts), Settings > Experimental
+    webxdcMemberList: false,
   }
 }
 
@@ -861,6 +867,25 @@ class BrowserRuntime {
     throw new Error('Method not implemented.')
   }
 
+  // webxdc apps (src/webxdc.ts). Getter, not a field: this.log is replaced in
+  // initialize(), and the manager must log through the real logger.
+  private _webxdc: WebxdcManager | undefined
+  private get webxdc(): WebxdcManager {
+    return (this._webxdc ??= new WebxdcManager({
+      getCore,
+      log: this.log,
+      iconURL: (accountId, msgId) => this.getWebxdcIconURL(accountId, msgId),
+      // the frontend's chat picker, as Electron's 'webxdc.sendToChat' IPC does
+      sendToChat: (file, text, accountId) => this._onWebxdcSendToChat?.(file, text, accountId),
+      persist: !throwawayRequested(),
+      warn: async () => (await this.getDesktopSettings()).webxdcWarning !== false,
+      memberList: async () => (await this.getDesktopSettings()).webxdcMemberList === true,
+      // the HTML-mail viewer's link relay: app links to the frontend, web
+      // links down the safe-link path
+      openLink: (url, accountId) => this.openAppLink(url, accountId),
+    }))
+  }
+
   emitUIFullyReady(): void {
     perf.boot('ui-fully-ready')
     // The frontend has finished startup() and selected an account, so its
@@ -962,6 +987,7 @@ class BrowserRuntime {
       // the main app to another one — the viewer tags every relayed link with
       // it (see html-email.ts) and openAppLink delivers it explicitly.
       accountId,
+      messageId,
       isContactRequest,
       alwaysLoadRemote: false, // patched in below once settings are read
       labels: {
@@ -1059,7 +1085,7 @@ class BrowserRuntime {
    *    openLink opens them with noreferrer so the untrusted mail leaks
    *    neither the app URL nor an opener handle.
    */
-  private openAppLink(url: string, accountId?: number): void {
+  private openAppLink(url: string, accountId?: number, messageId?: number): void {
     const lower = String(url).toLowerCase()
     // check app schemes FIRST: an i.delta.chat invite is also an https: URL,
     // and it must go to the invite flow, not the generic web-link path
@@ -1073,7 +1099,7 @@ class BrowserRuntime {
     }
     this.htmlEmailDialog?.dlg.close() // reveal the app (and its upcoming dialog)
     window.focus() // best effort when the viewer is a popup window
-    if (isApp) return this.deliverAppLinkToAccount(url, accountId)
+    if (isApp) return this.deliverAppLinkToAccount(url, accountId, messageId)
     // #4: web link -> safe-link path (tracking-strip). Falls back to a plain
     // (noreferrer) open if the frontend hook isn't registered yet.
     const safe = (window as any).__slothfulOpenLinkSafely
@@ -1091,11 +1117,16 @@ class BrowserRuntime {
    * needed. Falls back to onOpenQrUrl (current account) only if the hook isn't
    * registered — it always is by the time a viewer can be opened.
    */
-  private deliverAppLinkToAccount(url: string, accountId?: number): void {
+  private deliverAppLinkToAccount(
+    url: string,
+    accountId?: number,
+    messageId?: number
+  ): void {
     const processQr = (window as any).__slothfulProcessQr
     if (typeof processQr === 'function' && accountId != null) {
       try {
-        return void processQr(accountId, url)
+        // messageId: the mail the link is in, for address-less mailto: links
+        return void processQr(accountId, url, messageId)
       } catch (err) {
         this.log.error('app-link delivery failed', err)
         return
@@ -1119,17 +1150,21 @@ class BrowserRuntime {
     }
     tick()
   }
-  notifyWebxdcStatusUpdate(): void {
-    this.log.critical('Method not implemented.')
+  notifyWebxdcStatusUpdate(accountId: number, instanceId: number): void {
+    this.webxdc.statusUpdate(accountId, instanceId)
   }
-  notifyWebxdcRealtimeData(): void {
-    this.log.critical('Method not implemented.')
+  notifyWebxdcRealtimeData(accountId: number, instanceId: number, payload: number[]): void {
+    this.webxdc.realtimeData(accountId, instanceId, payload)
   }
-  notifyWebxdcMessageChanged(): void {
-    this.log.critical('Method not implemented.')
+  notifyWebxdcMessageChanged(accountId: number, instanceId: number): void {
+    this.webxdc
+      .messageChanged(accountId, instanceId)
+      .catch(err => this.log.warn('webxdc title refresh failed', err))
   }
-  notifyWebxdcInstanceDeleted(): void {
-    this.log.critical('Method not implemented.')
+  notifyWebxdcInstanceDeleted(accountId: number, instanceId: number | null): void {
+    this.webxdc
+      .instanceDeleted(accountId, instanceId)
+      .catch(err => this.log.warn('webxdc cleanup failed', err))
   }
   /**
    * Place an outgoing 1:1 call. `startWithCameraEnabled` is the upstream
@@ -1439,12 +1474,11 @@ class BrowserRuntime {
   setBadgeCounter(value: number): void {
     document.title = `${APP_NAME}${value ? `(${value})` : ''}`
   }
-  deleteWebxdcAccountData(_accountId: number): Promise<void> {
-    this.log.warn('deleteWebxdcAccountData method does not exist in browser.')
-    return Promise.resolve()
+  deleteWebxdcAccountData(accountId: number): Promise<void> {
+    return this.webxdc.deleteAccountData(accountId)
   }
   closeAllWebxdcInstances(): void {
-    this.log.critical('Method not implemented.')
+    this.webxdc.closeAll()
   }
   restartApp(): void {
     this.log.critical('Method not implemented.')
@@ -1460,11 +1494,15 @@ class BrowserRuntime {
     // the .xdc archive via get_webxdc_info + get_webxdc_blob
     return `${BASE}webxdc-icon/${accountId}/${msgId}`
   }
-  openWebxdc(): void {
-    showWebxdcNotImplementedDialog()
+  openWebxdc(msgId: number, params: OpenParams): void {
+    this.webxdc.open(msgId, params)
   }
   async openPath(path: string): Promise<string> {
-    if (path.includes('dc.db-blobs')) {
+    // /tmp/: openAttachmentInShell first copies the file there
+    // (copyFileToInternalTmpDir) — every click on a generic file tile goes
+    // that way, so refusing temp paths broke opening plain attachments. The
+    // blobs SW serves /blob-path/ with the same sandbox CSP as /blobs/.
+    if (path.includes('dc.db-blobs') || path.startsWith('/tmp/')) {
       // 'noopener': the opened document is sender-controlled content on our own
       // origin, so it must not keep a window.opener handle on the messenger tab
       // (an opener handle can navigate that tab away, e.g. to a login phish).
@@ -1595,15 +1633,15 @@ class BrowserRuntime {
     return ''
   }
   transformStickerURL(sticker_path: string): string {
-    // stickers live in <accounts>/<id>/stickers/<pack>/<file>, a sibling of
-    // dc.db-blobs — an absolute memfs path, so transformBlobURL routes it
-    // through /blob-path/ (the dc.db-blobs branch never matches) and the SW
-    // serves it exactly like any other blob.
+    // pack stickers are ordinary blobs (core sticker packs), so they are served
+    // like any other blob
     return this.transformBlobURL(sticker_path)
   }
-  async deleteSticker(stickerPath: string): Promise<void> {
-    // the frontend passes the pack directory; fs_remove deletes a tree
-    await getCore().fsRemove(stickerPath)
+  async deleteSticker(_stickerPath: string): Promise<void> {
+    // Stickers are pack entries over blobs shared with the messages that sent
+    // them; the remove_sticker RPC drops the entry, deleting a file here would
+    // take it from those messages too.
+    throw new Error('deleteSticker: use the remove_sticker RPC')
   }
 
   async showOpenFileDialog(options: {
@@ -1688,8 +1726,11 @@ class BrowserRuntime {
 
     // app-link relay target for the HTML email viewer (see openAppLink); the
     // second arg is the account the mail was opened from (#3)
-    ;(window as any).__slothfulOpenAppLink = (url: string, accountId?: number) =>
-      this.openAppLink(url, accountId)
+    ;(window as any).__slothfulOpenAppLink = (
+      url: string,
+      accountId?: number,
+      messageId?: number
+    ) => this.openAppLink(url, accountId, messageId)
 
     // no backend: rc_config / runtime_info are built locally,
     // mirroring target-browser/src/rc-config.ts and backendApi.ts.
@@ -1740,6 +1781,17 @@ class BrowserRuntime {
     // chat export (three-dot menu → Export Chat): the desktop patch keeps the
     // dialogs and calls window.__slothfulExportChat; the zip is built here
     initChatExport(() => getCore().dc.rpc, this.transformBlobURL.bind(this), saveFile)
+    initStickerPacks(() => getCore().dc.rpc, {
+      read: path => getCore().fsRead(path),
+      stage: async (name, data) => {
+        const path = this.tmpPath(name)
+        await getCore().fsWrite(path, data)
+        return path
+      },
+      unstage: path => this.removeTempFile(path),
+      stageFile: file => this.stageFile(file),
+      save: saveFile,
+    })
 
     // onboarding funnel hook: WelcomeScreen (desktop patch) calls this for the
     // top-of-funnel "welcome" step; the chosen method and success/failure are
@@ -2367,41 +2419,6 @@ function analyticsNoticeLine(): HTMLElement {
   link.onclick = () => void showAnalyticsInfoDialog()
   note.append(link)
   return note
-}
-
-const WEBXDC_ISSUE_URL =
-  'https://github.com/experintellia/slothfulchat-web/issues/2'
-
-/** Webxdc apps can't run yet in the wasm edition (needs a separate-origin
- * sandboxed host, see WEBXDC_ISSUE_URL). Native <dialog>+showModal() so it
- * lands above the app's own top-layer modals (same trick as the bridge
- * dialog). */
-function showWebxdcNotImplementedDialog() {
-  if (document.getElementById('sc-webxdc-dialog')) return
-  const [overlay, panel] = overlayCard('sc-webxdc-dialog')
-  overlay.onclose = () => overlay.remove()
-
-  const title = el('h2', {}, 'Webxdc apps')
-  const body = el(
-    'p',
-    {},
-    'Running webxdc apps is not implemented (yet) in this browser edition.'
-  )
-  const link = el('a', 'sc-link', 'Follow the GitHub issue →')
-  link.href = WEBXDC_ISSUE_URL
-  link.target = '_blank'
-  link.rel = 'noopener noreferrer'
-
-  const row = el('div', 'sc-row')
-  const closeBtn = scButton('Close', true)
-  closeBtn.onclick = () => overlay.remove()
-  row.append(closeBtn)
-  panel.append(title, body, link, row)
-  overlay.onclick = e => {
-    if (e.target === overlay) overlay.remove()
-  }
-  document.body.appendChild(overlay)
-  showOnTop(overlay)
 }
 
 // --- Native 1:1 calls -------------------------------------------------------
