@@ -25,6 +25,7 @@ pub mod durability;
 
 // Same deal for the memfs allocation bound: an untrusted length that reaches
 // `Vec::resize` aborts the worker instead of failing the operation.
+// Also the memfs subtree key scan, here so it gets a native unit test.
 pub mod limits;
 
 #[cfg(target_arch = "wasm32")]

@@ -1,5 +1,8 @@
 # Changelog
 
+- **Restoring a backup with many files is faster.** A backup with thousands
+  of pictures can restore in about half the time; backups with few files are
+  unchanged.
 - **Sticker packs.** Sticker pack zips you receive (for example from
   StickersBot) show up as a pack you can add with one tap, and the new
   Manage Stickers dialog lets you create, rename, export and rearrange packs,

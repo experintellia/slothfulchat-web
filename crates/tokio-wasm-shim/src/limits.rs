@@ -1,7 +1,10 @@
-//! Allocation bound for the memfs, kept pure so it compiles (and is
-//! unit-tested) on every target — see [`crate::registry`] for the same trick.
+//! Pure memfs helpers (allocation bound, subtree key scan), kept `web_sys`-free
+//! so they compile (and are unit-tested) on every target — see
+//! [`crate::registry`] for the same trick.
 
+use std::collections::BTreeMap;
 use std::io;
+use std::path::PathBuf;
 
 /// Largest single file the memfs will hold.
 ///
@@ -32,6 +35,19 @@ pub fn checked_len(size: u64) -> io::Result<usize> {
     }
 }
 
+/// Keys of `map` at or below `prefix` (component-wise, like `Path::starts_with`).
+///
+/// A range scan instead of a filter over every key: `PathBuf` orders by
+/// components, so a subtree is one contiguous run starting at `prefix`. The
+/// full scan made every memfs rename/remove O(all files), and a backup import
+/// renames each blob once — quadratic in file count.
+pub fn subtree_keys<V>(map: &BTreeMap<PathBuf, V>, prefix: &PathBuf) -> Vec<PathBuf> {
+    map.range::<PathBuf, _>(prefix..)
+        .take_while(|(k, _)| k.starts_with(prefix))
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,5 +60,25 @@ mod tests {
         assert!(checked_len(MAX_FILE_LEN + 1).is_err());
         assert!(checked_len(u32::MAX as u64).is_err());
         assert!(checked_len(u64::MAX).is_err());
+    }
+
+    #[test]
+    fn subtree_keys_matches_the_full_scan() {
+        // "/a/b.txt" and "/a/b c" sort between "/a/b" and "/a/b/x" as STRINGS;
+        // the range scan relies on component order keeping the subtree together
+        let paths = [
+            "/", "/a", "/a/b", "/a/b c", "/a/b.txt", "/a/b/x", "/a/b/x/y", "/a/ba", "/a/c", "/ab",
+            "/b",
+        ];
+        let map: BTreeMap<PathBuf, ()> = paths.iter().map(|p| (PathBuf::from(p), ())).collect();
+        for prefix in paths.iter().chain(&["/a/missing", "/a/b/"]) {
+            let prefix = PathBuf::from(prefix);
+            let scan: Vec<PathBuf> = map
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .cloned()
+                .collect();
+            assert_eq!(subtree_keys(&map, &prefix), scan, "{prefix:?}");
+        }
     }
 }

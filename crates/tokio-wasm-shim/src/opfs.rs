@@ -22,7 +22,7 @@
 //! (sahpool when persistence is on, the memory VFS otherwise).
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -101,6 +101,14 @@ thread_local! {
     /// would launder the torn registry into the last-good copy the orphan
     /// sweep depends on — exactly on the disk-full path where it matters.
     static LAST_COMMITTED: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+    /// Mirror directory handles the flusher has already resolved, by memfs
+    /// path. Walking from the root is one OPFS round trip per path component,
+    /// per file, and a backup import resolves the same blobdir for every
+    /// blob. Only the serial flusher reads or writes
+    /// this (plus boot, before the flusher starts); entries are dropped when
+    /// their directory is removed and wholesale on any reconcile error.
+    static DIR_CACHE: RefCell<HashMap<PathBuf, FileSystemDirectoryHandle>> =
+        RefCell::new(HashMap::new());
 }
 
 fn js_err(err: JsValue) -> String {
@@ -453,6 +461,11 @@ async fn flusher(root: FileSystemDirectoryHandle, mut rx: UnboundedReceiver<Path
         let mut attempt = 1;
         loop {
             let err = reconcile(&root, &path).await.err();
+            if err.is_some() {
+                // a stale cached directory handle is one way to get here, so
+                // the retry walks from the root again
+                DIR_CACHE.with(|c| c.borrow_mut().clear());
+            }
             match durability::next_step(err.is_none(), attempt) {
                 Next::Done => break,
                 Next::Retry(after) => {
@@ -520,14 +533,15 @@ async fn reconcile(root: &FileSystemDirectoryHandle, path: &Path) -> Result<(), 
             ensure_dirs(root, path).await?;
         }
         Snapshot::Missing => {
-            // walk to the parent without creating; missing on the way = already gone
-            let mut dir = root.clone();
-            for part in normal_components(path.parent().unwrap_or(Path::new("/"))) {
-                match JsFuture::from(dir.get_directory_handle(&part)).await {
-                    Ok(handle) => dir = handle.into(),
-                    Err(_) => return Ok(()),
-                }
-            }
+            // A handle cached for this path or anything below it is about
+            // to dangle. Dropped BEFORE the await so no later reconcile can
+            // pick one up (the flusher is the only user, and it is serial).
+            DIR_CACHE.with(|c| c.borrow_mut().retain(|dir, _| !dir.starts_with(path)));
+            // parent not in OPFS = already gone (or never flushed)
+            let Some(dir) = existing_dir(root, path.parent().unwrap_or(Path::new("/"))).await
+            else {
+                return Ok(());
+            };
             let opts = FileSystemRemoveOptions::new();
             opts.set_recursive(true);
             // NotFound is fine (e.g. removed twice, or never flushed)
@@ -601,11 +615,33 @@ fn normal_components(path: &Path) -> impl Iterator<Item = String> + '_ {
     })
 }
 
+/// Looks `path` up in [`DIR_CACHE`]. The clone is a JS reference copy; the
+/// borrow ends here, never across an await.
+fn cached_dir(path: &Path) -> Option<FileSystemDirectoryHandle> {
+    DIR_CACHE.with(|c| c.borrow().get(path).cloned())
+}
+
+fn cache_dir(path: &Path, dir: &FileSystemDirectoryHandle) {
+    DIR_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        // ponytail: wholesale reset instead of an LRU. Bounds the map
+        // (staged files get a /tmp/<uuid> directory each) and the retain()
+        // scan in reconcile; a miss just costs the walk it used to cost.
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(path.to_path_buf(), dir.clone());
+    });
+}
+
 /// Creates (if needed) and returns the OPFS directory handle for memfs `path`.
 async fn ensure_dirs(
     root: &FileSystemDirectoryHandle,
     path: &Path,
 ) -> Result<FileSystemDirectoryHandle, JsValue> {
+    if let Some(dir) = cached_dir(path) {
+        return Ok(dir);
+    }
     let create = FileSystemGetDirectoryOptions::new();
     create.set_create(true);
     let mut dir = root.clone();
@@ -614,7 +650,28 @@ async fn ensure_dirs(
             .await?
             .into();
     }
+    cache_dir(path, &dir);
     Ok(dir)
+}
+
+/// Like [`ensure_dirs`] but never creates: `None` when the walk fails, which
+/// normally means `path` (or an ancestor) is not in OPFS.
+async fn existing_dir(
+    root: &FileSystemDirectoryHandle,
+    path: &Path,
+) -> Option<FileSystemDirectoryHandle> {
+    if let Some(dir) = cached_dir(path) {
+        return Some(dir);
+    }
+    let mut dir = root.clone();
+    for part in normal_components(path) {
+        dir = JsFuture::from(dir.get_directory_handle(&part))
+            .await
+            .ok()?
+            .into();
+    }
+    cache_dir(path, &dir);
+    Some(dir)
 }
 
 /// OPFS root → `memfs/` mirror directory handle. `window()` is unavailable in

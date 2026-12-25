@@ -23,7 +23,7 @@ enum Node {
 
 static FS: Mutex<BTreeMap<PathBuf, Node>> = Mutex::new(BTreeMap::new());
 
-use crate::limits::checked_len;
+use crate::limits::{checked_len, subtree_keys};
 use crate::opfs::{mark_dirty, purge_pool_files_under};
 
 /// [`checked_len`] plus a console warning. The bound tripping means an import
@@ -188,11 +188,7 @@ pub fn sync_create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
 pub fn sync_remove(path: impl AsRef<Path>) -> io::Result<()> {
     let prefix = normalize(path.as_ref());
     let mut fs = FS.lock().unwrap();
-    let keys: Vec<PathBuf> = fs
-        .keys()
-        .filter(|k| *k == &prefix || k.starts_with(&prefix))
-        .cloned()
-        .collect();
+    let keys = subtree_keys(&fs, &prefix);
     if keys.is_empty() {
         // Purge even with no memfs node: sqlite dbs live solely in the sahpool
         // VFS, never in the memfs, so an account dir whose async mirror was
@@ -244,11 +240,7 @@ pub async fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
 pub async fn remove_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
     let prefix = normalize(path.as_ref());
     let mut fs = FS.lock().unwrap();
-    let keys: Vec<PathBuf> = fs
-        .keys()
-        .filter(|k| *k == &prefix || k.starts_with(&prefix))
-        .cloned()
-        .collect();
+    let keys = subtree_keys(&fs, &prefix);
     if keys.is_empty() {
         // Same as sync_remove: purge pool slots even when the memfs node is
         // gone, or a deleted account whose dir mirror was lost leaks its db
@@ -283,11 +275,7 @@ pub fn sync_rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<(
     let from = normalize(from.as_ref());
     let to = normalize(to.as_ref());
     let mut fs = FS.lock().unwrap();
-    let keys: Vec<PathBuf> = fs
-        .keys()
-        .filter(|k| *k == &from || k.starts_with(&from))
-        .cloned()
-        .collect();
+    let keys = subtree_keys(&fs, &from);
     if keys.is_empty() {
         return Err(not_found());
     }
