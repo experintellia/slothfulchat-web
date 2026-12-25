@@ -294,6 +294,58 @@ try {
     console.log('OK: re-created directory mirrored without a stale handle; removed file stayed gone')
   }
 
+  // (f) the flusher skips removing paths it believes never reached OPFS
+  // (opfs.rs MIRRORED). Files and directories mirrored in a PREVIOUS session
+  // must still be removed (block (e) reloaded, so /t/d/sub/b is one), as must
+  // one mirrored, removed and re-created. A temp file moved away before the
+  // flusher ran leaves nothing. OPFS is read directly: after a reload the
+  // memfs would show the same, but only the mirror itself is the claim here.
+  console.log('\n--- removals reach the mirror, across sessions too ---')
+  const mirrored = () => page.evaluate(async () => {
+    const out = []
+    const walk = async (dir, path) => {
+      for await (const [name, h] of dir.entries()) {
+        out.push(`${path}/${name}`)
+        if (h.kind === 'directory') await walk(h, `${path}/${name}`)
+      }
+    }
+    const root = await navigator.storage.getDirectory()
+    const memfs = await root.getDirectoryHandle('memfs')
+    await walk(await memfs.getDirectoryHandle('t'), '/t')
+    return out.sort()
+  })
+  const expectMirror = async (what, ...want) => {
+    const failedWrites = await fsOp('fsFlush')
+    const got = await mirrored()
+    if (failedWrites || JSON.stringify(got) !== JSON.stringify(want)) {
+      fail(`${what}: failed writes=${failedWrites} want ${JSON.stringify(want)}, OPFS has ${JSON.stringify(got)}`)
+    } else {
+      console.log(`OK: ${what}`)
+    }
+  }
+  await bytes('/t/keep')
+  await bytes('/t/old/x/y')
+  await expectMirror('files are mirrored', '/t/d', '/t/d/sub', '/t/d/sub/b', '/t/keep', '/t/old', '/t/old/x', '/t/old/x/y')
+  await page.reload()
+  await bootAndWait(60_000)
+  await fsOp('fsRemove', '/t/d/sub/b')
+  await fsOp('fsRemove', '/t/old')
+  await expectMirror('file and directory of a previous session are removed', '/t/d', '/t/d/sub', '/t/keep')
+  // no await between the messages: write + remove may reach the flusher as one
+  const churnFile = (path, last) => page.evaluate(async ([p, l]) => {
+    const ops = []
+    for (let i = 0; i < 20; i++) ops.push(window.core.fsWrite(p, new Uint8Array([i])), window.core.fsRemove(p))
+    if (l) ops.push(window.core.fsWrite(p, new Uint8Array([99])))
+    await Promise.all(ops)
+  }, [path, last])
+  await churnFile('/t/keep', false)
+  await churnFile('/t/new', false)
+  await expectMirror('write + remove without a flush leaves nothing', '/t/d', '/t/d/sub')
+  await churnFile('/t/new', true)
+  await expectMirror('re-created file is mirrored', '/t/d', '/t/d/sub', '/t/new')
+  await fsOp('fsRemove', '/t/new')
+  await expectMirror('and removed again', '/t/d', '/t/d/sub')
+
   console.log('\n--- console lines matching corruption/heal/CANTOPEN (verbatim) ---')
   for (const l of consoleTail) {
     if (/corrupt|quarantin|rebuil|heal|CANTOPEN|Error code 14|unable to open database|reclaimed.*orphan/i.test(l)) {

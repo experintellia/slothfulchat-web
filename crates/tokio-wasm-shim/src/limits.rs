@@ -1,10 +1,10 @@
-//! Pure memfs helpers (allocation bound, subtree key scan), kept `web_sys`-free
-//! so they compile (and are unit-tested) on every target — see
-//! [`crate::registry`] for the same trick.
+//! Pure memfs helpers (allocation bound, subtree key scan, set of mirrored
+//! paths), kept `web_sys`-free so they compile (and are unit-tested) on every
+//! target — see [`crate::registry`] for the same trick.
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Largest single file the memfs will hold.
 ///
@@ -48,6 +48,35 @@ pub fn subtree_keys<V>(map: &BTreeMap<PathBuf, V>, prefix: &PathBuf) -> Vec<Path
         .collect()
 }
 
+/// Paths that may exist in the OPFS mirror (see `opfs::MIRRORED`), closed under
+/// parents: adding a path adds its ancestors, forgetting one forgets its
+/// subtree. So a directory is contained whenever anything below it is.
+///
+/// ponytail: one owned path per mirrored file, next to the memfs that already
+/// holds the same path plus the content.
+#[derive(Default)]
+pub struct MirrorSet(BTreeMap<PathBuf, ()>);
+
+impl MirrorSet {
+    pub fn add(&mut self, path: &Path) {
+        for p in path.ancestors() {
+            if self.0.insert(p.to_path_buf(), ()).is_some() {
+                break; // its ancestors are in already
+            }
+        }
+    }
+
+    pub fn contains(&self, path: &Path) -> bool {
+        self.0.contains_key(path)
+    }
+
+    pub fn forget(&mut self, path: &Path) {
+        for key in subtree_keys(&self.0, &path.to_path_buf()) {
+            self.0.remove(&key);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,5 +109,32 @@ mod tests {
                 .collect();
             assert_eq!(subtree_keys(&map, &prefix), scan, "{prefix:?}");
         }
+    }
+
+    #[test]
+    fn mirror_set_never_hides_an_existing_entry() {
+        let p = Path::new;
+        let mut set = MirrorSet::default();
+        // import temp file, gone before the flusher saw it: nothing to remove
+        assert!(!set.contains(p("/a/tmp/x")));
+        // mirrored: the file AND every directory OPFS created for it count
+        set.add(p("/a/tmp/x"));
+        set.add(p("/a/tmp/y"));
+        set.add(p("/a/blob"));
+        for path in ["/a", "/a/tmp", "/a/tmp/x", "/a/tmp/y", "/a/blob"] {
+            assert!(set.contains(p(path)), "{path}");
+        }
+        assert!(!set.contains(p("/a/tm")));
+        // removing one file leaves its siblings and its parent removable
+        set.forget(p("/a/tmp/x"));
+        assert!(!set.contains(p("/a/tmp/x")));
+        assert!(set.contains(p("/a/tmp")) && set.contains(p("/a/tmp/y")));
+        // removing a directory takes the subtree, re-creating adds it back
+        set.forget(p("/a/tmp"));
+        assert!(!set.contains(p("/a/tmp")) && !set.contains(p("/a/tmp/y")));
+        assert!(set.contains(p("/a/blob")));
+        set.add(p("/a/tmp/x"));
+        assert!(set.contains(p("/a/tmp")) && set.contains(p("/a/tmp/x")));
+        assert!(!set.contains(p("/a/tmp/y")));
     }
 }

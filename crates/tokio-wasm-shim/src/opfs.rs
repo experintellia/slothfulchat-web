@@ -44,6 +44,7 @@ use web_sys::{
 
 use crate::durability::{self, Next};
 use crate::fs::{self, Snapshot};
+use crate::limits::MirrorSet;
 use crate::registry;
 
 /// OPFS directory mirroring the memfs root ("/" ↔ "memfs/").
@@ -72,11 +73,8 @@ static INFLIGHT: AtomicUsize = AtomicUsize::new(0);
 /// instead, through sync access handles held for the worker's lifetime
 /// (`CONFIG_SAHS`), the same way sahpool protects the sqlite files.
 const ACCOUNTS_TOML: &str = "/accounts/accounts.toml";
-const ACCOUNTS_TOML_NAME: &str = "accounts.toml";
 /// Last-good copy, refreshed from the previous content before every
 /// accounts.toml overwrite; the wasm self-heal restores from it.
-const ACCOUNTS_TOML_BAK: &str = "accounts.toml.bak";
-/// Full memfs path of the backup (the const above is just the file name).
 const ACCOUNTS_TOML_BAK_PATH: &str = "/accounts/accounts.toml.bak";
 /// Configs are ~100 bytes per account; anything bigger is garbage (the iOS
 /// incident was ~1 MiB of it) and must never be copied into the backup.
@@ -109,6 +107,13 @@ thread_local! {
     /// their directory is removed and wholesale on any reconcile error.
     static DIR_CACHE: RefCell<HashMap<PathBuf, FileSystemDirectoryHandle>> =
         RefCell::new(HashMap::new());
+    /// Every memfs path that MAY exist in the OPFS mirror; a path not in here
+    /// certainly does not, so removing it needs no OPFS call. Backup import
+    /// creates and renames away one temp file per blob, usually before the
+    /// flusher sees it. Must stay a superset: hydrate adds all it finds,
+    /// [`open_sah`] and [`ensure_dirs`] (the only two that create entries) add
+    /// BEFORE the OPFS call, and only a removal that succeeded forgets.
+    static MIRRORED: RefCell<MirrorSet> = RefCell::new(MirrorSet::default());
 }
 
 fn js_err(err: JsValue) -> String {
@@ -211,8 +216,8 @@ pub async fn enable_persistence() -> Result<(), String> {
         .await
         .map_err(|e| format!("opfs: failed to create accounts dir: {}", js_err(e)))?;
     let (main, bak) = futures::future::try_join(
-        open_sah(&accounts_dir, ACCOUNTS_TOML_NAME),
-        open_sah(&accounts_dir, ACCOUNTS_TOML_BAK),
+        open_sah(&accounts_dir, Path::new(ACCOUNTS_TOML)),
+        open_sah(&accounts_dir, Path::new(ACCOUNTS_TOML_BAK_PATH)),
     )
     .await
     .map_err(|e| format!("opfs: failed to lock the accounts config: {}", js_err(e)))?;
@@ -429,15 +434,18 @@ fn sah_write(sah: &FileSystemSyncAccessHandle, data: &[u8]) -> Result<(), JsValu
     Ok(())
 }
 
-/// Opens (creating if needed) a sync access handle for `name` in `dir`.
+/// Opens (creating if needed) a sync access handle for memfs `path`, whose
+/// parent is `dir`.
 async fn open_sah(
     dir: &FileSystemDirectoryHandle,
-    name: &str,
+    path: &Path,
 ) -> Result<FileSystemSyncAccessHandle, JsValue> {
+    let name = file_name(path)?;
+    MIRRORED.with(|m| m.borrow_mut().add(path));
     let create = FileSystemGetFileOptions::new();
     create.set_create(true);
     let handle: FileSystemFileHandle =
-        JsFuture::from(dir.get_file_handle_with_options(name, &create))
+        JsFuture::from(dir.get_file_handle_with_options(&name, &create))
             .await?
             .into();
     Ok(JsFuture::from(handle.create_sync_access_handle())
@@ -519,12 +527,11 @@ async fn reconcile(root: &FileSystemDirectoryHandle, path: &Path) -> Result<(), 
     match fs::snapshot(path) {
         Snapshot::File(data) => {
             let dir = ensure_dirs(root, path.parent().unwrap_or(Path::new("/"))).await?;
-            let name = file_name(path)?;
             // Sync access handle, NOT createWritable(): WebKit only shipped
             // FileSystemWritableFileStream in Safari 18.4 and we saw it hand
             // back ~1MB of garbage as accounts.toml on iOS. SAH is the older
             // API the sahpool sqlite VFS already trusts on the same devices.
-            let sah = open_sah(&dir, &name).await?;
+            let sah = open_sah(&dir, path).await?;
             let result = sah_write(&sah, &data);
             sah.close();
             result?;
@@ -537,15 +544,24 @@ async fn reconcile(root: &FileSystemDirectoryHandle, path: &Path) -> Result<(), 
             // to dangle. Dropped BEFORE the await so no later reconcile can
             // pick one up (the flusher is the only user, and it is serial).
             DIR_CACHE.with(|c| c.borrow_mut().retain(|dir, _| !dir.starts_with(path)));
-            // parent not in OPFS = already gone (or never flushed)
+            if !MIRRORED.with(|m| m.borrow().contains(path)) {
+                return Ok(()); // never reached OPFS, see MIRRORED
+            }
+            // parent not in OPFS = already gone
             let Some(dir) = existing_dir(root, path.parent().unwrap_or(Path::new("/"))).await
             else {
                 return Ok(());
             };
             let opts = FileSystemRemoveOptions::new();
             opts.set_recursive(true);
-            // NotFound is fine (e.g. removed twice, or never flushed)
-            let _ = JsFuture::from(dir.remove_entry_with_options(&file_name(path)?, &opts)).await;
+            // NotFound is fine (e.g. its write failed). On any error the path
+            // stays in MIRRORED, so a later removal tries again.
+            if JsFuture::from(dir.remove_entry_with_options(&file_name(path)?, &opts))
+                .await
+                .is_ok()
+            {
+                MIRRORED.with(|m| m.borrow_mut().forget(path));
+            }
         }
     }
     Ok(())
@@ -588,8 +604,8 @@ async fn reconcile_config(root: &FileSystemDirectoryHandle, path: &Path) -> Resu
     }
     let accounts_dir = ensure_dirs(root, Path::new("/accounts")).await?;
     let (main, bak) = futures::future::try_join(
-        open_sah(&accounts_dir, ACCOUNTS_TOML_NAME),
-        open_sah(&accounts_dir, ACCOUNTS_TOML_BAK),
+        open_sah(&accounts_dir, Path::new(ACCOUNTS_TOML)),
+        open_sah(&accounts_dir, Path::new(ACCOUNTS_TOML_BAK_PATH)),
     )
     .await
     // Reopen failed: leave CONFIG_SAHS None so later writes take the generic
@@ -642,6 +658,7 @@ async fn ensure_dirs(
     if let Some(dir) = cached_dir(path) {
         return Ok(dir);
     }
+    MIRRORED.with(|m| m.borrow_mut().add(path));
     let create = FileSystemGetDirectoryOptions::new();
     create.set_create(true);
     let mut dir = root.clone();
@@ -711,6 +728,7 @@ async fn hydrate(root: &FileSystemDirectoryHandle) -> Result<(), JsValue> {
                 .ok_or_else(|| JsValue::from_str("opfs: entry without a name"))?;
             let handle = entry.get(1);
             let child = path.join(&name);
+            MIRRORED.with(|m| m.borrow_mut().add(&child));
             let kind = js_sys::Reflect::get(&handle, &JsValue::from_str("kind"))?.as_string();
             if kind.as_deref() == Some("directory") {
                 fs::insert_hydrated_dir(child.clone());
