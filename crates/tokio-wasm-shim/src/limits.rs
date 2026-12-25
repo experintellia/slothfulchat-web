@@ -40,7 +40,7 @@ pub fn checked_len(size: u64) -> io::Result<usize> {
 /// A range scan instead of a filter over every key: `PathBuf` orders by
 /// components, so a subtree is one contiguous run starting at `prefix`. The
 /// full scan made every memfs rename/remove O(all files), and a backup import
-/// renames each blob once — quadratic, seconds at a few thousand blobs.
+/// renames each blob once — quadratic in file count.
 pub fn subtree_keys<V>(map: &BTreeMap<PathBuf, V>, prefix: &PathBuf) -> Vec<PathBuf> {
     map.range::<PathBuf, _>(prefix..)
         .take_while(|(k, _)| k.starts_with(prefix))

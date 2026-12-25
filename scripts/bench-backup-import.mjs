@@ -16,7 +16,7 @@
 //
 // Flags:
 //   --shape many-small|mixed|few-large   blob mix, default mixed
-//        many-small  50 KB blobs (3000 at 150 MB)
+//        many-small  50 KB blobs (3072 at 150 MB)
 //        mixed       ~60% of bytes in 100-300 KB "images", ~40% in 5-20 MB "videos"
 //        few-large   10 MB blobs (15 at 150 MB)
 //   --size-mb N      blob payload in the tar, default 150 (the db comes on top)
@@ -167,7 +167,7 @@ const estimate = async () => {
   const { usage, quota } = await navigator.storage.estimate()
   return { usage, quota }
 }
-// Covers the worker (and its wasm memory), unlike performance.memory, but only
+// Covers the worker's JS heap (not its wasm memory), unlike performance.memory, but only
 // exists cross-origin isolated (--coi) and may wait for a GC before answering.
 const uaMemory = () =>
   performance.measureUserAgentSpecificMemory
@@ -705,7 +705,7 @@ const median = xs => {
 }
 const mb = n => (n < MB ? `${Math.round(n / KB)} KB` : `${round(n / MB)} MB`)
 
-const workDir = await mkdtemp(join(flags['work-dir'], 'bench-backup-import-'))
+const workDir = await mkdtemp(join(resolve(flags['work-dir']), 'bench-backup-import-'))
 let failed = false
 try {
   const db = await makeDatabase(workDir)

@@ -103,8 +103,8 @@ thread_local! {
     static LAST_COMMITTED: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
     /// Mirror directory handles the flusher has already resolved, by memfs
     /// path. Walking from the root is one OPFS round trip per path component,
-    /// per file — over 40% of a backup import's mirror time, nearly all of it
-    /// re-resolving the same blobdir. Only the serial flusher reads or writes
+    /// per file, and a backup import resolves the same blobdir for every
+    /// blob. Only the serial flusher reads or writes
     /// this (plus boot, before the flusher starts); entries are dropped when
     /// their directory is removed and wholesale on any reconcile error.
     static DIR_CACHE: RefCell<HashMap<PathBuf, FileSystemDirectoryHandle>> =
@@ -624,9 +624,9 @@ fn cached_dir(path: &Path) -> Option<FileSystemDirectoryHandle> {
 fn cache_dir(path: &Path, dir: &FileSystemDirectoryHandle) {
     DIR_CACHE.with(|c| {
         let mut cache = c.borrow_mut();
-        // ponytail: wholesale reset instead of an LRU. A session touches a few
-        // directories per account, so this only trips with dozens of accounts,
-        // and a miss just costs the walk it used to cost every time.
+        // ponytail: wholesale reset instead of an LRU. Bounds the map
+        // (staged files get a /tmp/<uuid> directory each) and the retain()
+        // scan in reconcile; a miss just costs the walk it used to cost.
         if cache.len() >= 64 {
             cache.clear();
         }
