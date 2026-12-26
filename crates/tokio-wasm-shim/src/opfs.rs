@@ -13,23 +13,25 @@
 //!    invariant still holds even though removal now reaches into the pool.
 //! 2. **memfs → OPFS mirror**: the in-memory fs is hydrated from the OPFS
 //!    directory `memfs/` at startup, and every mutation is written through
-//!    asynchronously by a single FIFO flusher task (single-threaded worker,
-//!    no races). Dirty paths are deduplicated and the *current* memfs state
-//!    is snapshotted at flush time, so the mirror converges to last-state.
+//!    asynchronously by a single flusher task, in queue order except that
+//!    neighbouring file writes overlap (see [`limits::next_batch`]). Dirty
+//!    paths are deduplicated and the *current* memfs state is snapshotted at
+//!    flush time, so the mirror converges to last-state.
 //!
 //! Also hosts the sqlite VFS byte-level import/export helpers the patched
 //! core uses for backup IMEX; they dispatch to whichever VFS is the default
 //! (sahpool when persistence is on, the memory VFS otherwise).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
-use futures::StreamExt;
+use futures::future::join_all;
+use futures::{FutureExt, StreamExt};
 use js_sys::Uint8Array;
 use sqlite_wasm_vfs::sahpool::{
     install as install_sahpool, OpfsSAHPoolCfgBuilder, OpfsSAHPoolUtil,
@@ -44,6 +46,7 @@ use web_sys::{
 
 use crate::durability::{self, Next};
 use crate::fs::{self, Snapshot};
+use crate::limits::{self, MirrorSet, Work};
 use crate::registry;
 
 /// OPFS directory mirroring the memfs root ("/" ↔ "memfs/").
@@ -65,6 +68,12 @@ static PENDING: Mutex<Option<(UnboundedSender<PathBuf>, HashSet<PathBuf>)>> = Mu
 /// observable (the backup-import reload race, #77).
 static INFLIGHT: AtomicUsize = AtomicUsize::new(0);
 
+/// File writes in flight at once. The browser runs OPFS metadata operations one
+/// at a time and the write itself blocks this worker, so more gains little.
+/// A worker killed mid-batch can leave up to this many new files empty in OPFS
+/// (created, not yet written); none of them was ever reported durable.
+const MAX_CONCURRENT_WRITES: usize = 4;
+
 /// memfs path of core's account registry. Too important for the async
 /// mirror: a reload can kill the worker between `get_file_handle(create)`
 /// (which materializes an EMPTY file in OPFS) and the first SAH write,
@@ -72,11 +81,8 @@ static INFLIGHT: AtomicUsize = AtomicUsize::new(0);
 /// instead, through sync access handles held for the worker's lifetime
 /// (`CONFIG_SAHS`), the same way sahpool protects the sqlite files.
 const ACCOUNTS_TOML: &str = "/accounts/accounts.toml";
-const ACCOUNTS_TOML_NAME: &str = "accounts.toml";
 /// Last-good copy, refreshed from the previous content before every
 /// accounts.toml overwrite; the wasm self-heal restores from it.
-const ACCOUNTS_TOML_BAK: &str = "accounts.toml.bak";
-/// Full memfs path of the backup (the const above is just the file name).
 const ACCOUNTS_TOML_BAK_PATH: &str = "/accounts/accounts.toml.bak";
 /// Configs are ~100 bytes per account; anything bigger is garbage (the iOS
 /// incident was ~1 MiB of it) and must never be copied into the backup.
@@ -104,11 +110,21 @@ thread_local! {
     /// Mirror directory handles the flusher has already resolved, by memfs
     /// path. Walking from the root is one OPFS round trip per path component,
     /// per file, and a backup import resolves the same blobdir for every
-    /// blob. Only the serial flusher reads or writes
-    /// this (plus boot, before the flusher starts); entries are dropped when
-    /// their directory is removed and wholesale on any reconcile error.
+    /// blob. Only the flusher reads or writes this (plus boot,
+    /// before the flusher starts); entries are dropped when their directory is
+    /// removed and wholesale on any reconcile error. Both happen with no file
+    /// write in flight, so a handle resolved before a removal cannot be cached
+    /// after it.
     static DIR_CACHE: RefCell<HashMap<PathBuf, FileSystemDirectoryHandle>> =
         RefCell::new(HashMap::new());
+    /// Every memfs path that MAY exist in the OPFS mirror; a path not in here
+    /// certainly does not, so removing it needs no OPFS call. Backup import
+    /// creates and renames away one temp file per blob, usually before the
+    /// flusher sees it. Must stay a superset: hydrate adds all it finds,
+    /// [`open_sah`] and [`ensure_dirs`] (the only two that create entries) add
+    /// BEFORE the OPFS call, and only a removal that succeeded forgets — it
+    /// runs alone, so no concurrent write can add what it is about to forget.
+    static MIRRORED: RefCell<MirrorSet> = RefCell::new(MirrorSet::default());
 }
 
 fn js_err(err: JsValue) -> String {
@@ -211,8 +227,8 @@ pub async fn enable_persistence() -> Result<(), String> {
         .await
         .map_err(|e| format!("opfs: failed to create accounts dir: {}", js_err(e)))?;
     let (main, bak) = futures::future::try_join(
-        open_sah(&accounts_dir, ACCOUNTS_TOML_NAME),
-        open_sah(&accounts_dir, ACCOUNTS_TOML_BAK),
+        open_sah(&accounts_dir, Path::new(ACCOUNTS_TOML)),
+        open_sah(&accounts_dir, Path::new(ACCOUNTS_TOML_BAK_PATH)),
     )
     .await
     .map_err(|e| format!("opfs: failed to lock the accounts config: {}", js_err(e)))?;
@@ -429,15 +445,18 @@ fn sah_write(sah: &FileSystemSyncAccessHandle, data: &[u8]) -> Result<(), JsValu
     Ok(())
 }
 
-/// Opens (creating if needed) a sync access handle for `name` in `dir`.
+/// Opens (creating if needed) a sync access handle for memfs `path`, whose
+/// parent is `dir`.
 async fn open_sah(
     dir: &FileSystemDirectoryHandle,
-    name: &str,
+    path: &Path,
 ) -> Result<FileSystemSyncAccessHandle, JsValue> {
+    let name = file_name(path)?;
+    MIRRORED.with(|m| m.borrow_mut().add(path));
     let create = FileSystemGetFileOptions::new();
     create.set_create(true);
     let handle: FileSystemFileHandle =
-        JsFuture::from(dir.get_file_handle_with_options(name, &create))
+        JsFuture::from(dir.get_file_handle_with_options(&name, &create))
             .await?
             .into();
     Ok(JsFuture::from(handle.create_sync_access_handle())
@@ -445,61 +464,114 @@ async fn open_sah(
         .into())
 }
 
+/// What reconciling `path` takes right now, for [`limits::next_batch`].
+fn work_for(path: &Path) -> Work {
+    if is_config(path) {
+        Work::Alone
+    } else if fs::sync_is_file(path) {
+        Work::File
+    } else if fs::sync_exists(path) || MIRRORED.with(|m| m.borrow().contains(path)) {
+        Work::Alone
+    } else {
+        Work::Nothing
+    }
+}
+
 async fn flusher(root: FileSystemDirectoryHandle, mut rx: UnboundedReceiver<PathBuf>) {
-    while let Some(path) = rx.next().await {
+    let mut queue = VecDeque::new();
+    loop {
+        if queue.is_empty() {
+            let Some(path) = rx.next().await else { return };
+            queue.push_back(path);
+        }
+        while let Some(Some(path)) = rx.next().now_or_never() {
+            queue.push_back(path);
+        }
+        // No await from here until every reconcile of the batch has started:
+        // the un-marking and the decision what may overlap see one memfs state.
+        let (batch, nothing) = limits::next_batch(&mut queue, MAX_CONCURRENT_WRITES, work_for);
         // un-mark before snapshotting so later mutations re-queue the path
         if let Some((_, pending)) = PENDING.lock().unwrap().as_mut() {
-            pending.remove(&path);
-        }
-        // Retry transient failures — a quota blip that a concurrent delete
-        // relieves, a sync access handle the browser invalidated — instead of
-        // losing the write on the first error. Each attempt re-snapshots the
-        // memfs, so a retry writes current state, never a stale one.
-        // ponytail: the retries block this FIFO, so a doomed path stalls the
-        // paths behind it for the whole (bounded, ~1s) budget; per-path retry
-        // tasks are the upgrade if that ever shows up as a stall.
-        let mut attempt = 1;
-        loop {
-            let err = reconcile(&root, &path).await.err();
-            if err.is_some() {
-                // a stale cached directory handle is one way to get here, so
-                // the retry walks from the root again
-                DIR_CACHE.with(|c| c.borrow_mut().clear());
-            }
-            match durability::next_step(err.is_none(), attempt) {
-                Next::Done => break,
-                Next::Retry(after) => {
-                    web_sys::console::warn_2(
-                        &JsValue::from_str(&format!(
-                            "opfs write-through failed for {path:?} (attempt {attempt}), retrying"
-                        )),
-                        &err.unwrap_or(JsValue::UNDEFINED),
-                    );
-                    wasmtimer::tokio::sleep(after).await;
-                    attempt += 1;
-                }
-                Next::Permanent => {
-                    // Permanent loss: count it (so `flush_pending` and any
-                    // barrier can report it) and say so loudly — this is data
-                    // the database may already reference.
-                    durability::record_lost();
-                    web_sys::console::error_2(
-                        &JsValue::from_str(&format!(
-                            "opfs: giving up on {path:?} after {attempt} attempts \
-                             — this write is NOT persisted"
-                        )),
-                        &err.unwrap_or(JsValue::UNDEFINED),
-                    );
-                    break;
-                }
+            for path in batch.iter().chain(&nothing) {
+                pending.remove(path);
             }
         }
-        // Decrement AFTER the reconcile (durable, or declared lost) so
-        // `flush_pending` only observes 0 once the write has actually reached
-        // OPFS. A given-up write still counts as "no longer in flight" — a
-        // stuck non-zero counter would hang `flush_pending` forever.
-        INFLIGHT.fetch_sub(1, Ordering::SeqCst);
+        INFLIGHT.fetch_sub(nothing.len(), Ordering::SeqCst);
+        // ponytail: waits for the whole batch instead of refilling a pool as
+        // each write lands; that would need tracking of the paths in flight.
+        let results = join_all(batch.iter().map(|path| async {
+            let result = reconcile(&root, path).await;
+            if result.is_ok() {
+                INFLIGHT.fetch_sub(1, Ordering::SeqCst);
+            }
+            result
+        }))
+        .await;
+        // Nothing is in flight any more: failures retry alone, in queue order.
+        for (path, result) in batch.iter().zip(results) {
+            if let Err(err) = result {
+                retry(&root, path, err).await;
+                // Decrement AFTER the reconcile (durable, or declared lost) so
+                // `flush_pending` only observes 0 once the write has actually
+                // reached OPFS. A given-up write still counts as "no longer in
+                // flight" — a stuck non-zero counter would hang
+                // `flush_pending` forever.
+                INFLIGHT.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
     }
+}
+
+/// Retries transient failures — a quota blip that a concurrent delete
+/// relieves, a sync access handle the browser invalidated — instead of losing
+/// the write on the first error (`err`). Each attempt re-snapshots the memfs,
+/// so a retry writes current state, never a stale one.
+///
+/// ponytail: the retries block the queue, so a doomed path stalls the paths
+/// behind it for the whole (bounded, ~1s) budget; per-path retry tasks are the
+/// upgrade if that ever shows up as a stall.
+async fn retry(root: &FileSystemDirectoryHandle, path: &Path, mut err: JsValue) {
+    let mut attempt = 1;
+    loop {
+        // a stale cached directory handle is one way to get here, so the retry
+        // walks from the root again
+        DIR_CACHE.with(|c| c.borrow_mut().clear());
+        match durability::next_step(false, attempt) {
+            Next::Done => return,
+            Next::Retry(after) => {
+                web_sys::console::warn_2(
+                    &JsValue::from_str(&format!(
+                        "opfs write-through failed for {path:?} (attempt {attempt}), retrying"
+                    )),
+                    &err,
+                );
+                wasmtimer::tokio::sleep(after).await;
+                attempt += 1;
+            }
+            Next::Permanent => {
+                // Permanent loss: count it (so `flush_pending` and any
+                // barrier can report it) and say so loudly — this is data
+                // the database may already reference.
+                durability::record_lost();
+                web_sys::console::error_2(
+                    &JsValue::from_str(&format!(
+                        "opfs: giving up on {path:?} after {attempt} attempts \
+                         — this write is NOT persisted"
+                    )),
+                    &err,
+                );
+                return;
+            }
+        }
+        match reconcile(root, path).await {
+            Ok(()) => return,
+            Err(e) => err = e,
+        }
+    }
+}
+
+fn is_config(path: &Path) -> bool {
+    path == Path::new(ACCOUNTS_TOML) || path == Path::new(ACCOUNTS_TOML_BAK_PATH)
 }
 
 /// Makes the OPFS mirror match the current memfs state at `path`.
@@ -512,43 +584,54 @@ async fn reconcile(root: &FileSystemDirectoryHandle, path: &Path) -> Result<(), 
     // the held handles; only fall through here when no handles are held
     // (reconcile_config returns false → CONFIG_SAHS is None, persistence setup
     // failed half-way, so the generic open_sah path below is correct).
-    let is_config = path == Path::new(ACCOUNTS_TOML) || path == Path::new(ACCOUNTS_TOML_BAK_PATH);
-    if is_config && reconcile_config(root, path).await? {
+    if is_config(path) && reconcile_config(root, path).await? {
         return Ok(());
     }
-    match fs::snapshot(path) {
-        Snapshot::File(data) => {
-            let dir = ensure_dirs(root, path.parent().unwrap_or(Path::new("/"))).await?;
-            let name = file_name(path)?;
-            // Sync access handle, NOT createWritable(): WebKit only shipped
-            // FileSystemWritableFileStream in Safari 18.4 and we saw it hand
-            // back ~1MB of garbage as accounts.toml on iOS. SAH is the older
-            // API the sahpool sqlite VFS already trusts on the same devices.
-            let sah = open_sah(&dir, &name).await?;
-            let result = sah_write(&sah, &data);
-            sah.close();
-            result?;
-        }
-        Snapshot::Dir => {
-            ensure_dirs(root, path).await?;
-        }
-        Snapshot::Missing => {
-            // A handle cached for this path or anything below it is about
-            // to dangle. Dropped BEFORE the await so no later reconcile can
-            // pick one up (the flusher is the only user, and it is serial).
-            DIR_CACHE.with(|c| c.borrow_mut().retain(|dir, _| !dir.starts_with(path)));
-            // parent not in OPFS = already gone (or never flushed)
-            let Some(dir) = existing_dir(root, path.parent().unwrap_or(Path::new("/"))).await
-            else {
-                return Ok(());
-            };
-            let opts = FileSystemRemoveOptions::new();
-            opts.set_recursive(true);
-            // NotFound is fine (e.g. removed twice, or never flushed)
-            let _ = JsFuture::from(dir.remove_entry_with_options(&file_name(path)?, &opts)).await;
+    if fs::sync_is_file(path) {
+        let dir = ensure_dirs(root, path.parent().unwrap_or(Path::new("/"))).await?;
+        // Sync access handle, NOT createWritable(): WebKit only shipped
+        // FileSystemWritableFileStream in Safari 18.4 and we saw it hand
+        // back ~1MB of garbage as accounts.toml on iOS. SAH is the older
+        // API the sahpool sqlite VFS already trusts on the same devices.
+        let sah = open_sah(&dir, path).await?;
+        // Snapshot only now: it clones the file, so the writes in flight hold
+        // one clone at a time between them, not one each. No await from here
+        // to close().
+        let result = match fs::snapshot(path) {
+            Snapshot::File(data) => sah_write(&sah, &data),
+            // removed while the handle opened: that queued the path again
+            _ => Ok(()),
+        };
+        sah.close();
+        return result;
+    }
+    if fs::sync_is_dir(path) {
+        ensure_dirs(root, path).await?;
+        return Ok(());
+    }
+    // Missing. A handle cached for this path or anything below it is about to
+    // dangle; no write is in flight that could cache one again (this runs
+    // alone, see `limits::next_batch`).
+    DIR_CACHE.with(|c| c.borrow_mut().retain(|dir, _| !dir.starts_with(path)));
+    let opts = FileSystemRemoveOptions::new();
+    opts.set_recursive(true);
+    let name = file_name(path)?;
+    let removed = match existing_dir(root, path.parent().unwrap_or(Path::new("/"))).await {
+        Ok(dir) => JsFuture::from(dir.remove_entry_with_options(&name, &opts)).await,
+        Err(err) => Err(err),
+    };
+    match removed {
+        // the entry or its parent is not there (e.g. its write failed)
+        Err(err) if !is_not_found(&err) => Err(err),
+        _ => {
+            MIRRORED.with(|m| m.borrow_mut().forget(path));
+            Ok(())
         }
     }
-    Ok(())
+}
+
+fn is_not_found(err: &JsValue) -> bool {
+    js_sys::Reflect::get(err, &JsValue::from_str("name")).is_ok_and(|n| n == "NotFoundError")
 }
 
 /// Flusher-side reconciliation for accounts.toml (and its .bak). Guarantees no
@@ -588,8 +671,8 @@ async fn reconcile_config(root: &FileSystemDirectoryHandle, path: &Path) -> Resu
     }
     let accounts_dir = ensure_dirs(root, Path::new("/accounts")).await?;
     let (main, bak) = futures::future::try_join(
-        open_sah(&accounts_dir, ACCOUNTS_TOML_NAME),
-        open_sah(&accounts_dir, ACCOUNTS_TOML_BAK),
+        open_sah(&accounts_dir, Path::new(ACCOUNTS_TOML)),
+        open_sah(&accounts_dir, Path::new(ACCOUNTS_TOML_BAK_PATH)),
     )
     .await
     // Reopen failed: leave CONFIG_SAHS None so later writes take the generic
@@ -642,6 +725,7 @@ async fn ensure_dirs(
     if let Some(dir) = cached_dir(path) {
         return Ok(dir);
     }
+    MIRRORED.with(|m| m.borrow_mut().add(path));
     let create = FileSystemGetDirectoryOptions::new();
     create.set_create(true);
     let mut dir = root.clone();
@@ -654,24 +738,23 @@ async fn ensure_dirs(
     Ok(dir)
 }
 
-/// Like [`ensure_dirs`] but never creates: `None` when the walk fails, which
-/// normally means `path` (or an ancestor) is not in OPFS.
+/// Like [`ensure_dirs`] but never creates: a `NotFoundError` when `path` (or an
+/// ancestor) is not in OPFS.
 async fn existing_dir(
     root: &FileSystemDirectoryHandle,
     path: &Path,
-) -> Option<FileSystemDirectoryHandle> {
+) -> Result<FileSystemDirectoryHandle, JsValue> {
     if let Some(dir) = cached_dir(path) {
-        return Some(dir);
+        return Ok(dir);
     }
     let mut dir = root.clone();
     for part in normal_components(path) {
         dir = JsFuture::from(dir.get_directory_handle(&part))
-            .await
-            .ok()?
+            .await?
             .into();
     }
     cache_dir(path, &dir);
-    Some(dir)
+    Ok(dir)
 }
 
 /// OPFS root → `memfs/` mirror directory handle. `window()` is unavailable in
@@ -711,6 +794,7 @@ async fn hydrate(root: &FileSystemDirectoryHandle) -> Result<(), JsValue> {
                 .ok_or_else(|| JsValue::from_str("opfs: entry without a name"))?;
             let handle = entry.get(1);
             let child = path.join(&name);
+            MIRRORED.with(|m| m.borrow_mut().add(&child));
             let kind = js_sys::Reflect::get(&handle, &JsValue::from_str("kind"))?.as_string();
             if kind.as_deref() == Some("directory") {
                 fs::insert_hydrated_dir(child.clone());

@@ -294,6 +294,118 @@ try {
     console.log('OK: re-created directory mirrored without a stale handle; removed file stayed gone')
   }
 
+  // (f) the flusher skips removing paths it believes never reached OPFS
+  // (opfs.rs MIRRORED). Files and directories mirrored in a PREVIOUS session
+  // must still be removed (block (e) reloaded, so /t/d/sub/b is one), as must
+  // one mirrored, removed and re-created. A temp file moved away before the
+  // flusher ran leaves nothing. OPFS is read directly: after a reload the
+  // memfs would show the same, but only the mirror itself is the claim here.
+  console.log('\n--- removals reach the mirror, across sessions too ---')
+  const mirrored = () => page.evaluate(async () => {
+    const out = []
+    const walk = async (dir, path) => {
+      for await (const [name, h] of dir.entries()) {
+        out.push(`${path}/${name}`)
+        if (h.kind === 'directory') await walk(h, `${path}/${name}`)
+      }
+    }
+    const root = await navigator.storage.getDirectory()
+    const memfs = await root.getDirectoryHandle('memfs')
+    await walk(await memfs.getDirectoryHandle('t'), '/t')
+    return out.sort()
+  })
+  const expectMirror = async (what, ...want) => {
+    const failedWrites = await fsOp('fsFlush')
+    const got = await mirrored()
+    if (failedWrites || JSON.stringify(got) !== JSON.stringify(want)) {
+      fail(`${what}: failed writes=${failedWrites} want ${JSON.stringify(want)}, OPFS has ${JSON.stringify(got)}`)
+    } else {
+      console.log(`OK: ${what}`)
+    }
+  }
+  await bytes('/t/keep')
+  await bytes('/t/old/x/y')
+  await expectMirror('files are mirrored', '/t/d', '/t/d/sub', '/t/d/sub/b', '/t/keep', '/t/old', '/t/old/x', '/t/old/x/y')
+  await page.reload()
+  await bootAndWait(60_000)
+  await fsOp('fsRemove', '/t/d/sub/b')
+  await fsOp('fsRemove', '/t/old')
+  await expectMirror('file and directory of a previous session are removed', '/t/d', '/t/d/sub', '/t/keep')
+  // no await between the messages: write + remove may reach the flusher as one
+  const churnFile = (path, last) => page.evaluate(async ([p, l]) => {
+    const ops = []
+    for (let i = 0; i < 20; i++) ops.push(window.core.fsWrite(p, new Uint8Array([i])), window.core.fsRemove(p))
+    if (l) ops.push(window.core.fsWrite(p, new Uint8Array([99])))
+    await Promise.all(ops)
+  }, [path, last])
+  await churnFile('/t/keep', false)
+  await churnFile('/t/new', false)
+  await expectMirror('write + remove without a flush leaves nothing', '/t/d', '/t/d/sub')
+  await churnFile('/t/new', true)
+  await expectMirror('re-created file is mirrored', '/t/d', '/t/d/sub', '/t/new')
+  await fsOp('fsRemove', '/t/new')
+  await expectMirror('and removed again', '/t/d', '/t/d/sub')
+
+  // (g) file writes overlap in the flusher, everything else waits its turn
+  // (limits.rs next_batch). A directory removed while its files are still
+  // being written must not lose to an open file; a file rewritten while its
+  // previous write is in flight must end with the last content.
+  console.log('\n--- overlapping file writes ---')
+  const markG = consoleTail.length
+  const afterSomeWrites = await page.evaluate(async () => {
+    const core = window.core
+    const ops = []
+    const files = []
+    for (let i = 0; i < 100; i++) files.push(core.fsWrite(`/t/many/${i}`, new Uint8Array(50_000).fill(i)))
+    await Promise.all(files)
+    // wait until the mirror has some of them but not all, then remove
+    const memfs = await (await navigator.storage.getDirectory()).getDirectoryHandle('memfs')
+    let seen = 0
+    for (const end = Date.now() + 5000; !seen && Date.now() < end; ) {
+      try {
+        const many = await (await memfs.getDirectoryHandle('t')).getDirectoryHandle('many')
+        for await (const _ of many.keys()) seen++
+      } catch { /* not there yet */ }
+    }
+    ops.push(core.fsRemove('/t/many'))
+    // shrinking, with other files in between to share the batches
+    for (let i = 0; i < 60; i++) {
+      ops.push(core.fsWrite('/t/same', new Uint8Array(1000 - i).fill(i)))
+      ops.push(core.fsWrite(`/t/other${i % 3}`, new Uint8Array([i])))
+    }
+    await Promise.all(ops)
+    return seen
+  })
+  console.log(`(directory removed with ${afterSomeWrites} of 100 files in the mirror)`)
+  await expectMirror('files written, then their directory removed mid-write: nothing left, nothing lost',
+    '/t/d', '/t/d/sub', '/t/other0', '/t/other1', '/t/other2', '/t/same')
+  const same = await page.evaluate(async () => {
+    const memfs = await (await navigator.storage.getDirectory()).getDirectoryHandle('memfs')
+    const file = await (await (await memfs.getDirectoryHandle('t')).getFileHandle('same')).getFile()
+    const data = new Uint8Array(await file.arrayBuffer())
+    return { length: data.length, last: data.every(b => b === 59) }
+  })
+  const retriedG = consoleTail.slice(markG).filter(l => /opfs write-through failed/.test(l)).length
+  if (same.length !== 941 || !same.last || retriedG) {
+    fail(`rewritten file: ${JSON.stringify(same)}, want 941 bytes of 59; retries=${retriedG}`)
+  } else {
+    console.log('OK: file rewritten 60 times ends with the last content, no retries')
+  }
+  // a removal the browser refuses (here: the page holds the file open for
+  // writing) must be reported as lost, not dropped: the file would be back
+  // at the next boot
+  const refused = await page.evaluate(async () => {
+    const memfs = await (await navigator.storage.getDirectory()).getDirectoryHandle('memfs')
+    const handle = await (await memfs.getDirectoryHandle('t')).getFileHandle('same')
+    const writable = await handle.createWritable()
+    await window.core.fsRemove('/t/same')
+    const lost = await window.core.fsFlush()
+    await writable.abort()
+    return lost
+  })
+  if (refused !== 1) fail(`refused removal: fsFlush reported ${refused} lost writes, want 1`)
+  else console.log('OK: a removal the browser refuses is reported as a lost write')
+
   console.log('\n--- console lines matching corruption/heal/CANTOPEN (verbatim) ---')
   for (const l of consoleTail) {
     if (/corrupt|quarantin|rebuil|heal|CANTOPEN|Error code 14|unable to open database|reclaimed.*orphan/i.test(l)) {

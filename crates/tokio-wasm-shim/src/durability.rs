@@ -73,7 +73,7 @@ pub fn lost_count() -> u32 {
 mod tests {
     use super::*;
 
-    /// Drives one queued path exactly the way `opfs::flusher` does, with
+    /// Drives one queued path the way `opfs::flusher` + `opfs::retry` do, with
     /// `outcomes` standing in for the reconcile results (missing entry =
     /// another failure). Returns attempts made, backoffs slept, gave-up.
     fn drive(outcomes: &[bool]) -> (u32, Vec<Duration>, bool) {
