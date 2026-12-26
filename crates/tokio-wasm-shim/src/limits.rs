@@ -1,8 +1,8 @@
 //! Pure memfs helpers (allocation bound, subtree key scan, set of mirrored
-//! paths), kept `web_sys`-free so they compile (and are unit-tested) on every
-//! target — see [`crate::registry`] for the same trick.
+//! paths, write-through batching), kept `web_sys`-free so they compile (and are
+//! unit-tested) on every target — see [`crate::registry`] for the same trick.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -77,9 +77,96 @@ impl MirrorSet {
     }
 }
 
+/// What the OPFS flusher has to do for a queued path (see `opfs::work_for`).
+#[derive(Clone, Copy)]
+pub enum Work {
+    /// Write a file. May overlap with other file writes.
+    File,
+    /// Gone from the memfs and never mirrored: no OPFS call at all.
+    Nothing,
+    /// Everything else (removals, directories, accounts.toml): may not overlap
+    /// with anything. E.g. browsers reject a recursive remove while a file
+    /// below it is open, or let it overtake a create issued earlier.
+    Alone,
+}
+
+/// Takes the next paths to reconcile together off `queue`: up to `max` files,
+/// or one [`Work::Alone`]. Second result: the [`Work::Nothing`] paths passed on
+/// the way. They must not end the batch: backup import queues one per blob (the
+/// temp file it renamed), so the blobs would still be written one by one.
+///
+/// The queue holds no path twice, so neither does a batch.
+pub fn next_batch(
+    queue: &mut VecDeque<PathBuf>,
+    max: usize,
+    work: impl Fn(&Path) -> Work,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut batch, mut nothing) = (Vec::<PathBuf>::new(), Vec::new());
+    while let Some(path) = queue.pop_front() {
+        match work(&path) {
+            // not mirrored YET does not count when this batch is about to
+            Work::Nothing if !batch.iter().any(|p| p.starts_with(&path)) => nothing.push(path),
+            Work::File if batch.len() < max => batch.push(path),
+            Work::Alone if batch.is_empty() => {
+                batch.push(path);
+                break;
+            }
+            _ => {
+                queue.push_front(path);
+                break;
+            }
+        }
+    }
+    (batch, nothing)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_file_writes_share_a_batch() {
+        // the first letter of the file name says what the path needs
+        let work = |p: &Path| match p.file_name().unwrap().to_str().unwrap().as_bytes()[0] {
+            b'f' => Work::File,
+            b'n' => Work::Nothing,
+            _ => Work::Alone,
+        };
+        let run = |paths: &[&str]| {
+            let mut queue: VecDeque<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            let mut out = Vec::new();
+            while !queue.is_empty() {
+                let (batch, nothing) = next_batch(&mut queue, 2, work);
+                let join = |v: Vec<PathBuf>| {
+                    let v: Vec<_> = v.iter().map(|p| p.to_str().unwrap()).collect();
+                    v.join(" ")
+                };
+                out.push((join(batch), join(nothing)));
+            }
+            out
+        };
+        let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+        // capped, order kept
+        assert_eq!(
+            run(&["/f1", "/f2", "/f3"]),
+            [s("/f1 /f2", ""), s("/f3", "")]
+        );
+        // temp files of an import do not split or fill the batch
+        assert_eq!(
+            run(&["/n1", "/f1", "/n2", "/f2", "/n3", "/f3"]),
+            [s("/f1 /f2", "/n1 /n2 /n3"), s("/f3", "")]
+        );
+        // a barrier waits for what is before it and holds back what is after
+        assert_eq!(
+            run(&["/f1", "/a1", "/a2", "/f2", "/f3"]),
+            [s("/f1", ""), s("/a1", ""), s("/a2", ""), s("/f2 /f3", "")]
+        );
+        // a removed directory whose first file is only just being written
+        assert_eq!(
+            run(&["/n/f1", "/n", "/f2"]),
+            [s("/n/f1", ""), s("/f2", "/n")]
+        );
+    }
 
     #[test]
     fn oversized_lengths_error_instead_of_allocating() {

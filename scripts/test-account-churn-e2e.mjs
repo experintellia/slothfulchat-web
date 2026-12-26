@@ -346,6 +346,66 @@ try {
   await fsOp('fsRemove', '/t/new')
   await expectMirror('and removed again', '/t/d', '/t/d/sub')
 
+  // (g) file writes overlap in the flusher, everything else waits its turn
+  // (limits.rs next_batch). A directory removed while its files are still
+  // being written must not lose to an open file; a file rewritten while its
+  // previous write is in flight must end with the last content.
+  console.log('\n--- overlapping file writes ---')
+  const markG = consoleTail.length
+  const afterSomeWrites = await page.evaluate(async () => {
+    const core = window.core
+    const ops = []
+    const files = []
+    for (let i = 0; i < 100; i++) files.push(core.fsWrite(`/t/many/${i}`, new Uint8Array(50_000).fill(i)))
+    await Promise.all(files)
+    // wait until the mirror has some of them but not all, then remove
+    const memfs = await (await navigator.storage.getDirectory()).getDirectoryHandle('memfs')
+    let seen = 0
+    for (const end = Date.now() + 5000; !seen && Date.now() < end; ) {
+      try {
+        const many = await (await memfs.getDirectoryHandle('t')).getDirectoryHandle('many')
+        for await (const _ of many.keys()) seen++
+      } catch { /* not there yet */ }
+    }
+    ops.push(core.fsRemove('/t/many'))
+    // shrinking, with other files in between to share the batches
+    for (let i = 0; i < 60; i++) {
+      ops.push(core.fsWrite('/t/same', new Uint8Array(1000 - i).fill(i)))
+      ops.push(core.fsWrite(`/t/other${i % 3}`, new Uint8Array([i])))
+    }
+    await Promise.all(ops)
+    return seen
+  })
+  console.log(`(directory removed with ${afterSomeWrites} of 100 files in the mirror)`)
+  await expectMirror('files written, then their directory removed mid-write: nothing left, nothing lost',
+    '/t/d', '/t/d/sub', '/t/other0', '/t/other1', '/t/other2', '/t/same')
+  const same = await page.evaluate(async () => {
+    const memfs = await (await navigator.storage.getDirectory()).getDirectoryHandle('memfs')
+    const file = await (await (await memfs.getDirectoryHandle('t')).getFileHandle('same')).getFile()
+    const data = new Uint8Array(await file.arrayBuffer())
+    return { length: data.length, last: data.every(b => b === 59) }
+  })
+  const retriedG = consoleTail.slice(markG).filter(l => /opfs write-through failed/.test(l)).length
+  if (same.length !== 941 || !same.last || retriedG) {
+    fail(`rewritten file: ${JSON.stringify(same)}, want 941 bytes of 59; retries=${retriedG}`)
+  } else {
+    console.log('OK: file rewritten 60 times ends with the last content, no retries')
+  }
+  // a removal the browser refuses (here: the page holds the file open for
+  // writing) must be reported as lost, not dropped: the file would be back
+  // at the next boot
+  const refused = await page.evaluate(async () => {
+    const memfs = await (await navigator.storage.getDirectory()).getDirectoryHandle('memfs')
+    const handle = await (await memfs.getDirectoryHandle('t')).getFileHandle('same')
+    const writable = await handle.createWritable()
+    await window.core.fsRemove('/t/same')
+    const lost = await window.core.fsFlush()
+    await writable.abort()
+    return lost
+  })
+  if (refused !== 1) fail(`refused removal: fsFlush reported ${refused} lost writes, want 1`)
+  else console.log('OK: a removal the browser refuses is reported as a lost write')
+
   console.log('\n--- console lines matching corruption/heal/CANTOPEN (verbatim) ---')
   for (const l of consoleTail) {
     if (/corrupt|quarantin|rebuil|heal|CANTOPEN|Error code 14|unable to open database|reclaimed.*orphan/i.test(l)) {
